@@ -1,0 +1,79 @@
+name: nordic-home-atelier
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "4340:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - atelier-net
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=nordic_atelier;Username=atelier;Password=atelier_dev_change_me
+      ConnectionStrings__Redis: redis:6379
+    ports:
+      - "5340:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - atelier-net
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nordic_atelier
+      POSTGRES_USER: atelier
+      POSTGRES_PASSWORD: atelier_dev_change_me
+    volumes:
+      - atelier-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atelier -d nordic_atelier"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - atelier-net
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - atelier-redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - atelier-net
+
+volumes:
+  atelier-pgdata:
+  atelier-redisdata:
+
+networks:
+  atelier-net:
+    driver: bridge

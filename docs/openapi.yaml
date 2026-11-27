@@ -1,0 +1,561 @@
+openapi: 3.1.0
+info:
+  title: Nordic Home Atelier Spatial & Turnkey BOQ API
+  version: 2.0.0
+  summary: Deterministic .NET 10 2D AABB Floorplan Validator, Turnkey BOQ & Budget Auto-Fit Engine, and Idempotent Studio Consultation Booking API.
+  description: |
+    Production API backing **Nordic Home Atelier v2.0** (Copenhagen × Kyoto × Saigon architectural interior platform).
+    Provides millimeter-precision 2D AABB collision & 800mm ergonomic corridor auditing, multi-surface turnkey BOQ
+    cost/embodied-carbon calculation with an exhaustive 81-state Target Budget Auto-Fit solver, and race-safe
+    idempotent studio design-review slot reservation.
+  contact:
+    name: TVT Studio — Truong Van Tinh
+    email: tinhkun102@gmail.com
+    url: https://github.com/tvt987/nordic-home-atelier
+servers:
+  - url: http://localhost:5340
+    description: Local Docker / .NET 10 API server
+  - url: http://localhost:4340
+    description: Nginx reverse proxy unified gateway
+
+tags:
+  - name: System
+    description: Service liveness and runtime metadata
+  - name: Catalog
+    description: Bespoke furniture dimensions, clearances, and Scandinavian surface finish tiers
+  - name: Spatial
+    description: Millimeter-precision 2D AABB collision, wall-overflow, and corridor clearance validation
+  - name: BOQ
+    description: Turnkey Bill of Quantities, embodied carbon, critical-path lead time, and budget auto-fit solver
+  - name: Consultations
+    description: Idempotent studio architect review slot booking
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Service health probe
+      operationId: getHealth
+      responses:
+        '200':
+          description: API is healthy and serving requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version, runtime, timestampUtc]
+                properties:
+                  status:
+                    type: string
+                    const: healthy
+                  service:
+                    type: string
+                    example: nordic-atelier-api
+                  version:
+                    type: string
+                    example: 2.0.0
+                  runtime:
+                    type: string
+                    example: .NET 10.0.12
+                  timestampUtc:
+                    type: string
+                    format: date-time
+
+  /api/v1/catalog/furniture:
+    get:
+      tags: [Catalog]
+      summary: Retrieve Scandinavian furniture & architectural surface catalog
+      operationId: getFurnitureCatalog
+      responses:
+        '200':
+          description: Full furniture catalog (mm dimensions, 800mm clearances, unit prices, carbon) and 4-surface × 3-tier finishes
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - currency
+                  - vndPerUsd
+                  - defaultCorridorClearanceMm
+                  - furniture
+                  - woodFinishes
+                  - fabricFinishes
+                  - surfaceCategories
+                  - surfaceFinishes
+                properties:
+                  currency:
+                    type: string
+                    example: VND
+                  vndPerUsd:
+                    type: integer
+                    example: 25400
+                  defaultCorridorClearanceMm:
+                    type: integer
+                    example: 800
+                  furniture:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FurnitureCatalogItem'
+                  woodFinishes:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FinishMultiplierOption'
+                  fabricFinishes:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FinishMultiplierOption'
+                  surfaceCategories:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SurfaceCategoryDefinition'
+                  surfaceFinishes:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SurfaceFinishOption'
+
+  /api/v1/floorplan/validate:
+    post:
+      tags: [Spatial]
+      summary: Validate 2D floorplan AABB collisions, wall bounds, and >= 800mm ergonomic corridors
+      operationId: validateFloorplan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FloorplanValidationRequest'
+      responses:
+        '200':
+          description: Deterministic spatial audit completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FloorplanValidationResult'
+        '400':
+          description: Invalid room dimensions, duplicate instanceId, unknown catalogId, or non-90° rotation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/boq/calculate:
+    post:
+      tags: [BOQ]
+      summary: Calculate turnkey BOQ (furniture + 4 architectural surfaces + VAT + critical path + budget auto-fit)
+      operationId: calculateBoq
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BoqCalculationRequest'
+      responses:
+        '200':
+          description: Turnkey BOQ and optional Budget Auto-Fit recommendation computed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoqCalculationResult'
+        '400':
+          description: Validation error (out-of-range m², unknown SKU/finish/tier, or negative target budget)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/consultations/reserve:
+    post:
+      tags: [Consultations]
+      summary: Atomically reserve a studio architect design-review slot (Idempotent)
+      operationId: reserveConsultation
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Client-generated unique request key (max 128 chars). Replays with identical payload return 200 OK; different payload returns 409 Conflict.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            example: idem-2027-03-15-thao-dien-01
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsultationReservationRequest'
+      responses:
+        '201':
+          description: Consultation slot newly reserved
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the created consultation reservation
+            X-Idempotent-Replay:
+              schema:
+                type: string
+                enum: ['false']
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationReservationRecord'
+        '200':
+          description: Identical Idempotency-Key & payload replayed deterministically
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+                enum: ['true']
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationReservationRecord'
+        '400':
+          description: Missing Idempotency-Key header or invalid reservation fields
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Studio slot already reserved by another booking OR Idempotency-Key reused with mutated payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/consultations/{reservationId}:
+    get:
+      tags: [Consultations]
+      summary: Fetch an existing studio consultation reservation
+      operationId: getConsultationById
+      parameters:
+        - name: reservationId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: CON-9A3F4B1C2D
+      responses:
+        '200':
+          description: Reservation found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationReservationRecord'
+        '404':
+          description: Reservation ID not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+components:
+  schemas:
+    FurnitureCatalogItem:
+      type: object
+      required:
+        - id
+        - sku
+        - nameEn
+        - nameVi
+        - category
+        - widthMm
+        - depthMm
+        - heightMm
+        - clearanceMm
+        - basePriceVnd
+        - embodiedCarbonKgCo2e
+        - materialProfile
+        - isRug
+      properties:
+        id: { type: string }
+        sku: { type: string }
+        nameEn: { type: string }
+        nameVi: { type: string }
+        category: { type: string }
+        widthMm: { type: integer }
+        depthMm: { type: integer }
+        heightMm: { type: integer }
+        clearanceMm: { type: integer }
+        basePriceVnd: { type: integer, format: int64 }
+        embodiedCarbonKgCo2e: { type: number }
+        materialProfile:
+          type: string
+          enum: [wood-only, fabric-only, wood-and-fabric]
+        isRug: { type: boolean }
+
+    FinishMultiplierOption:
+      type: object
+      required: [id, code, nameEn, multiplier, leadWeeks]
+      properties:
+        id: { type: string }
+        code: { type: string }
+        nameEn: { type: string }
+        multiplier: { type: number }
+        leadWeeks: { type: integer }
+
+    SurfaceCategoryDefinition:
+      type: object
+      required: [id, code, nameEn, areaFactor, weightScore]
+      properties:
+        id: { type: string, enum: [flooring, millwork, countertop, acousticWall] }
+        code: { type: string }
+        nameEn: { type: string }
+        areaFactor: { type: number }
+        weightScore: { type: number }
+
+    SurfaceFinishOption:
+      type: object
+      required:
+        - id
+        - surfaceId
+        - tier
+        - sku
+        - nameEn
+        - costPerM2Vnd
+        - embodiedCarbonKgPerM2
+        - leadTimeWeeks
+        - durabilityRating
+        - aestheticRating
+        - swatchHex
+      properties:
+        id: { type: string }
+        surfaceId: { type: string, enum: [flooring, millwork, countertop, acousticWall] }
+        tier: { type: string, enum: [essential, atelier, collector] }
+        sku: { type: string }
+        nameEn: { type: string }
+        costPerM2Vnd: { type: integer, format: int64 }
+        embodiedCarbonKgPerM2: { type: number }
+        leadTimeWeeks: { type: integer }
+        durabilityRating: { type: number }
+        aestheticRating: { type: number }
+        swatchHex: { type: string }
+
+    PlacedPieceInput:
+      type: object
+      required: [instanceId, catalogId, xMm, yMm]
+      properties:
+        instanceId: { type: string, example: sofa-1 }
+        catalogId: { type: string, example: l-shaped-linen-sofa }
+        xMm: { type: integer, example: 700 }
+        yMm: { type: integer, example: 650 }
+        rotationDeg: { type: integer, enum: [0, 90, 180, 270], default: 0 }
+
+    FloorplanValidationRequest:
+      type: object
+      required: [roomWidthMm, roomDepthMm, pieces]
+      properties:
+        roomWidthMm: { type: integer, minimum: 3000, maximum: 15000, example: 7400 }
+        roomDepthMm: { type: integer, minimum: 3000, maximum: 15000, example: 5400 }
+        minCorridorClearanceMm: { type: integer, minimum: 400, maximum: 2000, default: 800 }
+        pieces:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlacedPieceInput'
+
+    BoundingBoxMm:
+      type: object
+      properties:
+        instanceId: { type: string }
+        catalogId: { type: string }
+        xMm: { type: integer }
+        yMm: { type: integer }
+        widthMm: { type: integer }
+        depthMm: { type: integer }
+        rightMm: { type: integer }
+        bottomMm: { type: integer }
+        rotationDeg: { type: integer }
+        isRug: { type: boolean }
+
+    CollisionPairResult:
+      type: object
+      properties:
+        pieceAInstanceId: { type: string }
+        pieceBInstanceId: { type: string }
+        overlapXMm: { type: integer }
+        overlapYMm: { type: integer }
+        overlapWidthMm: { type: integer }
+        overlapDepthMm: { type: integer }
+        overlapAreaM2: { type: number }
+
+    WallOverflowViolation:
+      type: object
+      properties:
+        instanceId: { type: string }
+        catalogId: { type: string }
+        overflowLeftMm: { type: integer }
+        overflowTopMm: { type: integer }
+        overflowRightMm: { type: integer }
+        overflowBottomMm: { type: integer }
+        maxOverflowMm: { type: integer }
+
+    ClearanceViolation:
+      type: object
+      properties:
+        pieceAInstanceId: { type: string }
+        pieceBInstanceId: { type: string }
+        actualGapMm: { type: integer }
+        requiredClearanceMm: { type: integer }
+        deficitMm: { type: integer }
+
+    FloorplanValidationResult:
+      type: object
+      required:
+        - isValid
+        - circulationPass
+        - circulationStatus
+        - roomWidthMm
+        - roomDepthMm
+        - minCorridorClearanceMm
+        - roomAreaM2
+        - solidFootprintM2
+        - rugFootprintM2
+        - floorAreaUtilizationPct
+        - freeCirculationPct
+        - boundingBoxes
+        - collisions
+        - wallOverflows
+        - clearanceViolations
+      properties:
+        isValid: { type: boolean }
+        circulationPass: { type: boolean }
+        circulationStatus: { type: string, enum: [optimal, balanced, congested, invalid] }
+        roomWidthMm: { type: integer }
+        roomDepthMm: { type: integer }
+        minCorridorClearanceMm: { type: integer }
+        roomAreaM2: { type: number }
+        solidFootprintM2: { type: number }
+        rugFootprintM2: { type: number }
+        floorAreaUtilizationPct: { type: number }
+        freeCirculationPct: { type: number }
+        boundingBoxes:
+          type: array
+          items: { $ref: '#/components/schemas/BoundingBoxMm' }
+        collisions:
+          type: array
+          items: { $ref: '#/components/schemas/CollisionPairResult' }
+        wallOverflows:
+          type: array
+          items: { $ref: '#/components/schemas/WallOverflowViolation' }
+        clearanceViolations:
+          type: array
+          items: { $ref: '#/components/schemas/ClearanceViolation' }
+
+    BoqSurfaceSelectionRequest:
+      type: object
+      properties:
+        flooring: { type: string, enum: [essential, atelier, collector], default: atelier }
+        millwork: { type: string, enum: [essential, atelier, collector], default: atelier }
+        countertop: { type: string, enum: [essential, atelier, collector], default: atelier }
+        acousticWall: { type: string, enum: [essential, atelier, collector], default: essential }
+
+    BoqFurnitureLineRequest:
+      type: object
+      required: [catalogId, woodFinishId, fabricFinishId, quantity]
+      properties:
+        catalogId: { type: string, example: l-shaped-linen-sofa }
+        woodFinishId: { type: string, enum: [danish-white-oak, japanese-ash, smoked-walnut] }
+        fabricFinishId: { type: string, enum: [belgian-oat-linen, ivory-boucle, cognac-saddle-leather] }
+        quantity: { type: integer, minimum: 1 }
+
+    BoqCalculationRequest:
+      type: object
+      required: [roomAreaM2, furnitureItems]
+      properties:
+        roomAreaM2: { type: number, minimum: 9, maximum: 250, example: 39.96 }
+        furnitureItems:
+          type: array
+          items: { $ref: '#/components/schemas/BoqFurnitureLineRequest' }
+        surfaces:
+          $ref: '#/components/schemas/BoqSurfaceSelectionRequest'
+        targetSurfaceBudgetVnd:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+
+    BudgetAutoFitRecommendation:
+      type: object
+      properties:
+        feasible: { type: boolean }
+        targetBudgetVnd: { type: integer, format: int64 }
+        recommendedCostVnd: { type: integer, format: int64 }
+        budgetDeltaVnd: { type: integer, format: int64 }
+        compositeScore: { type: number }
+        totalCarbonKgCo2e: { type: number }
+        leadTimeCriticalPathWeeks: { type: integer }
+        recommendedSelection:
+          $ref: '#/components/schemas/BoqSurfaceSelectionRequest'
+
+    BoqCalculationResult:
+      type: object
+      properties:
+        roomAreaM2: { type: number }
+        totalFurnitureUnits: { type: integer }
+        furnitureSubtotalVnd: { type: integer, format: int64 }
+        surfacesSubtotalVnd: { type: integer, format: int64 }
+        combinedSubtotalVnd: { type: integer, format: int64 }
+        installationFeeVnd: { type: integer, format: int64 }
+        vatVnd: { type: integer, format: int64 }
+        grandTotalVnd: { type: integer, format: int64 }
+        grandTotalUsd: { type: integer, format: int64 }
+        depositVnd: { type: integer, format: int64 }
+        depositUsd: { type: integer, format: int64 }
+        totalEmbodiedCarbonKgCo2e: { type: number }
+        leadTimeCriticalPathWeeks: { type: integer }
+        averageSurfaceDurability: { type: number }
+        budgetAutoFit:
+          oneOf:
+            - $ref: '#/components/schemas/BudgetAutoFitRecommendation'
+            - type: 'null'
+
+    ConsultationReservationRequest:
+      type: object
+      required: [slotId, slotStartUtc, studioLocation, clientName, clientEmail, proposalCode]
+      properties:
+        slotId: { type: string, example: SLOT-2027-03-15-1000 }
+        slotStartUtc: { type: string, format: date-time }
+        studioLocation: { type: string, example: Thao Dien Private Gallery }
+        clientName: { type: string, example: Nguyen Minh Khang }
+        clientEmail: { type: string, format: email }
+        proposalCode: { type: string, example: NA-2026-09 }
+        notes: { type: [string, 'null'] }
+
+    ConsultationReservationRecord:
+      type: object
+      required:
+        - reservationId
+        - idempotencyKey
+        - slotId
+        - slotStartUtc
+        - studioLocation
+        - clientName
+        - clientEmail
+        - proposalCode
+        - status
+        - reservedAtUtc
+      properties:
+        reservationId: { type: string, example: CON-A4F19B2C0E }
+        idempotencyKey: { type: string }
+        slotId: { type: string }
+        slotStartUtc: { type: string, format: date-time }
+        studioLocation: { type: string }
+        clientName: { type: string }
+        clientEmail: { type: string }
+        proposalCode: { type: string }
+        notes: { type: [string, 'null'] }
+        status: { type: string, enum: [confirmed] }
+        reservedAtUtc: { type: string, format: date-time }
+
+    ProblemDetails:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }

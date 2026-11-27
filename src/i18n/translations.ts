@@ -3,6 +3,7 @@ export type Language = 'en' | 'vi';
 export interface Translations {
   nav: {
     planner: string;
+    tradeoff: string;
     materials: string;
     collection: string;
     bom: string;
@@ -96,6 +97,42 @@ export interface Translations {
     spec4Title: string;
     spec4Desc: string;
   };
+  tradeoff: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    areaBadgePrefix: string;
+    tierHeading: string;
+    kelvinTitle: string;
+    kelvinSubtitle: string;
+    kelvinCandlelight: string;
+    kelvinAtelier: string;
+    kelvinDaylight: string;
+    criLabel: string;
+    melanopicLabel: string;
+    swatchPreviewTitle: string;
+    solverTitle: string;
+    solverSubtitle: string;
+    targetBudgetLabel: string;
+    autoFitBtn: string;
+    underBudgetPrefix: string;
+    shortfallPrefix: string;
+    appliedNotice: string;
+    metricCostPerM2: string;
+    metricSurfaceTotal: string;
+    metricEmbodiedCarbon: string;
+    metricLeadTime: string;
+    metricDurability: string;
+    chartTitle: string;
+    chartSubtitle: string;
+    chartCostShare: string;
+    chartCarbonShare: string;
+    chartParetoTitle: string;
+    includeInBoqLabel: string;
+    includedStatus: string;
+    excludedStatus: string;
+    weeksUnit: string;
+  };
   collection: {
     eyebrow: string;
     title: string;
@@ -122,10 +159,13 @@ export interface Translations {
     colUnit: string;
     colTotal: string;
     subtotal: string;
+    surfacesPackage: string;
+    combinedSubtotal: string;
     installation: string;
     vat: string;
     grandTotal: string;
     depositLabel: string;
+    carbonLeadNote: string;
     clientSectionTitle: string;
     clientName: string;
     clientContact: string;
@@ -177,6 +217,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   en: {
     nav: {
       planner: '2D Planner',
+      tradeoff: 'Cost & Carbon Lab',
       materials: 'Materials & Renovation',
       collection: 'Collection',
       bom: 'BOM & VietQR',
@@ -274,6 +315,43 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       spec4Title: '+14 dB Acoustic Calm',
       spec4Desc: 'Fluted timber slats, heavy flax drapes, and hand-loomed wool dampening.',
     },
+    tradeoff: {
+      eyebrow: 'CIRCADIAN LIGHTING & ARCHITECTURAL MATERIAL TRADEOFF LAB',
+      title: 'Surface Cost, Embodied Carbon & Budget Auto-Fit Solver',
+      subtitle:
+        'Configure all 4 architectural surfaces across 3 Scandinavian material tiers, audition real-time circadian lighting from 2400K candlelight to 4000K Copenhagen north-light, and solve the optimal specification within your target budget.',
+      areaBadgePrefix: 'Scaled to Active Room',
+      tierHeading: '4 Architectural Surface Specifications',
+      kelvinTitle: 'Circadian Lighting Kelvin Tuner',
+      kelvinSubtitle: 'Live color-temperature rendering across selected wood, stone & limewash swatches',
+      kelvinCandlelight: '2400K Candlelight',
+      kelvinAtelier: '3000K Warm Atelier',
+      kelvinDaylight: '4000K Daylight Studio',
+      criLabel: 'Color Rendering',
+      melanopicLabel: 'Melanopic EDI',
+      swatchPreviewTitle: 'Live Architectural Elevation Swatch',
+      solverTitle: 'Target Budget Auto-Fit Solver',
+      solverSubtitle: 'Deterministic 81-state optimizer maximizes durability & aesthetic fidelity strictly under budget',
+      targetBudgetLabel: 'Surface Finish Target Budget',
+      autoFitBtn: 'Auto-Fit Best Spec Under Budget',
+      underBudgetPrefix: 'Under target by',
+      shortfallPrefix: 'Minimum Essential spec exceeds target by',
+      appliedNotice: 'Optimal surface specification applied & synced to Turnkey BOQ.',
+      metricCostPerM2: 'Turnkey Cost / m²',
+      metricSurfaceTotal: 'Surface Package Total',
+      metricEmbodiedCarbon: 'Embodied Carbon',
+      metricLeadTime: 'Critical-Path Lead Time',
+      metricDurability: 'Durability Index',
+      chartTitle: 'Cost vs. Embodied Carbon Breakdown',
+      chartSubtitle: 'Share of turnkey budget against upfront kg CO₂e footprint across the 4 interior surfaces',
+      chartCostShare: 'Cost Share',
+      chartCarbonShare: 'Carbon Share (kg CO₂e)',
+      chartParetoTitle: 'Tier Pareto Envelope (Cost vs. Carbon)',
+      includeInBoqLabel: 'Include Architectural Surfaces in Turnkey BOQ',
+      includedStatus: 'Synced to BOQ',
+      excludedStatus: 'Standalone Study',
+      weeksUnit: 'weeks',
+    },
     collection: {
       eyebrow: 'CURATED ARCHITECTURAL OBJECTS',
       title: 'The 10-Piece Bespoke Collection',
@@ -310,10 +388,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       colUnit: 'Unit Price',
       colTotal: 'Line Total',
       subtotal: 'Bespoke Furniture Subtotal',
+      surfacesPackage: 'Architectural Surface Finishes Package',
+      combinedSubtotal: 'Combined Turnkey Subtotal',
       installation: 'White-Glove Installation & Leveling (6%)',
       vat: 'Architectural VAT (8%)',
       grandTotal: 'Total Project Investment',
       depositLabel: '30% Bespoke Production Deposit',
+      carbonLeadNote: 'Turnkey Carbon & Critical Path',
       clientSectionTitle: 'Project & Client Proposal Header',
       clientName: 'Client / Architect Name',
       clientContact: 'Phone or Email',
@@ -365,6 +446,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   vi: {
     nav: {
       planner: 'Mặt Bằng 2D',
+      tradeoff: 'Chi Phí & Carbon',
       materials: 'Vật Liệu & Cải Tạo',
       collection: 'Bộ Sưu Tập',
       bom: 'Dự Toán & VietQR',
@@ -462,6 +544,43 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       spec4Title: 'Tiêu Âm +14 dB',
       spec4Desc: 'Kết hợp hệ nan gỗ dọc, rèm lanh nặng và thảm len dệt tay nguyên bản.',
     },
+    tradeoff: {
+      eyebrow: 'PHÒNG PHÂN TÍCH ÁNH SÁNG SINH HỌC & TỐI ƯU CHI PHÍ / CARBON VẬT LIỆU',
+      title: 'Phân Tích Chi Phí, Phát Thải Carbon & Giải Pháp Khớp Ngân Sách',
+      subtitle:
+        'So sánh 4 bề mặt kiến trúc qua 3 phân khúc vật liệu Bắc Âu, mô phỏng ánh sáng sinh học trực tiếp từ 2400K ánh nến đến 4000K ban ngày, và tự động chọn phối hợp bền đẹp nhất nằm gọn trong ngân sách mục tiêu.',
+      areaBadgePrefix: 'Tính Theo Mặt Bằng Hiện Tại',
+      tierHeading: '4 Hạng Mục Bề Mặt Kiến Trúc',
+      kelvinTitle: 'Bộ Chỉnh Nhiệt Độ Màu Sinh Học (Kelvin)',
+      kelvinSubtitle: 'Phản ánh sắc độ thực tế của gỗ, đá Travertine & tường vữa khoáng theo nhiệt màu',
+      kelvinCandlelight: '2400K Ánh Nến',
+      kelvinAtelier: '3000K Atelier Ấm',
+      kelvinDaylight: '4000K Ban Ngày',
+      criLabel: 'Chỉ Số Hoàn Màu',
+      melanopicLabel: 'Tỷ Lệ Nhịp Sinh Học',
+      swatchPreviewTitle: 'Mô Phỏng Mặt Đứng Vật Liệu Trực Tiếp',
+      solverTitle: 'Bộ Giải Khớp Ngân Sách Tự Động',
+      solverSubtitle: 'Thuật toán tối ưu 81 tổ hợp chọn phối vật liệu bền đẹp tối đa không vượt trần ngân sách',
+      targetBudgetLabel: 'Ngân Sách Mục Tiêu Cho Vật Liệu Hoàn Thiện',
+      autoFitBtn: 'Tự Động Tối Ưu Khớp Ngân Sách',
+      underBudgetPrefix: 'Dưới ngân sách',
+      shortfallPrefix: 'Mức Essential tối thiểu vượt ngân sách',
+      appliedNotice: 'Đã áp dụng cấu hình vật liệu tối ưu và đồng bộ vào Dự Toán BOQ.',
+      metricCostPerM2: 'Đơn Giá Hoàn Thiện / m²',
+      metricSurfaceTotal: 'Tổng Gói Vật Liệu Bề Mặt',
+      metricEmbodiedCarbon: 'Carbon Hàm Ẩn',
+      metricLeadTime: 'Tiến Độ Đường Găng',
+      metricDurability: 'Độ Bền Kiến Trúc',
+      chartTitle: 'Phân Tích Tỷ Trọng Chi Phí & Carbon Hàm Ẩn',
+      chartSubtitle: 'Đối chiếu tỷ trọng chi phí thi công và phát thải kg CO₂e trên cả 4 nhóm bề mặt nội thất',
+      chartCostShare: 'Tỷ Trọng Chi Phí',
+      chartCarbonShare: 'Tỷ Trọng Carbon (kg CO₂e)',
+      chartParetoTitle: 'Đường Biên Pareto 3 Phân Khúc (Chi Phí / Carbon)',
+      includeInBoqLabel: 'Cộng Gói Vật Liệu Bề Mặt Vào Dự Toán BOQ',
+      includedStatus: 'Đang Đồng Bộ BOQ',
+      excludedStatus: 'Phân Tích Độc Lập',
+      weeksUnit: 'tuần',
+    },
     collection: {
       eyebrow: 'TÁC PHẨM NỘI THẤT KIẾN TRÚC',
       title: 'Bộ Sưu Tập 10 Thiết Kế May Đo',
@@ -498,10 +617,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       colUnit: 'Đơn Giá',
       colTotal: 'Thành Tiền',
       subtotal: 'Tạm Tính Nội Thất Chế Tác',
+      surfacesPackage: 'Gói Vật Liệu Hoàn Thiện Bề Mặt',
+      combinedSubtotal: 'Tổng Tạm Tính Chìa Khóa Trao Tay',
       installation: 'Vận Chuyển & Lắp Đặt Kiến Trúc (6%)',
       vat: 'Thuế GTGT (8%)',
       grandTotal: 'Tổng Giá Trị Dự Toán',
       depositLabel: 'Đặt Cọc Sản Xuất (30%)',
+      carbonLeadNote: 'Carbon Hàm Ẩn & Tiến Độ Đường Găng',
       clientSectionTitle: 'Thông Tin Hồ Sơ Đề Xuất Khách Hàng',
       clientName: 'Tên Khách Hàng / Kiến Trúc Sư',
       clientContact: 'Số Điện Thoại hoặc Email',

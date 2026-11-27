@@ -1,4 +1,8 @@
 import { getFurnitureById } from '../engines/catalog';
+import type {
+  MaterialSpecEvaluation,
+  TurnkeyCombinedBoqSummary,
+} from '../engines/materialOptimizerEngine';
 import {
   getFabricFinish,
   getWoodFinish,
@@ -31,6 +35,8 @@ interface PrintableProposalProps {
   woodId: WoodFinishId;
   fabricId: FabricFinishId;
   bomSummary: BomSummary;
+  turnkeySummary: TurnkeyCombinedBoqSummary;
+  surfaceEval: MaterialSpecEvaluation | null;
   clientInfo: ClientProposalInfo;
   paymentMode: 'deposit' | 'full';
 }
@@ -47,13 +53,15 @@ export function PrintableProposal({
   woodId,
   fabricId,
   bomSummary,
+  turnkeySummary,
+  surfaceEval,
   clientInfo,
   paymentMode,
 }: PrintableProposalProps) {
   const wood = getWoodFinish(woodId);
   const fabric = getFabricFinish(fabricId);
   const amountDueVnd =
-    paymentMode === 'deposit' ? bomSummary.depositVnd : bomSummary.grandTotalVnd;
+    paymentMode === 'deposit' ? turnkeySummary.depositVnd : turnkeySummary.grandTotalVnd;
   const qrPayload = buildVietQrEmvPayload(amountDueVnd, proposalCode);
   const issueDate = new Date().toISOString().slice(0, 10);
 
@@ -239,25 +247,33 @@ export function PrintableProposal({
         <div className="mt-2.5 ml-auto w-72 space-y-1 text-[10px]">
           <div className="flex justify-between">
             <span>{t.bom.subtotal}</span>
-            <span className="font-mono-tech">{formatCurrency(bomSummary.subtotalVnd, currency, lang)}</span>
+            <span className="font-mono-tech">{formatCurrency(turnkeySummary.furnitureSubtotalVnd, currency, lang)}</span>
           </div>
+          {surfaceEval && turnkeySummary.surfacesPackageVnd > 0 && (
+            <div className="flex justify-between text-[#7c5335]">
+              <span>{t.bom.surfacesPackage}</span>
+              <span className="font-mono-tech">
+                {formatCurrency(turnkeySummary.surfacesPackageVnd, currency, lang)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between">
             <span>{t.bom.installation}</span>
             <span className="font-mono-tech">
-              {formatCurrency(bomSummary.installationFeeVnd, currency, lang)}
+              {formatCurrency(turnkeySummary.installationFeeVnd, currency, lang)}
             </span>
           </div>
           <div className="flex justify-between">
             <span>{t.bom.vat}</span>
-            <span className="font-mono-tech">{formatCurrency(bomSummary.vatVnd, currency, lang)}</span>
+            <span className="font-mono-tech">{formatCurrency(turnkeySummary.vatVnd, currency, lang)}</span>
           </div>
           <div className="flex justify-between border-t border-[#1c1917] pt-1 font-bold text-xs">
             <span>{t.bom.grandTotal}</span>
-            <span className="font-mono-tech">{formatCurrency(bomSummary.grandTotalVnd, currency, lang)}</span>
+            <span className="font-mono-tech">{formatCurrency(turnkeySummary.grandTotalVnd, currency, lang)}</span>
           </div>
           <div className="flex justify-between font-bold text-[#4d6b53]">
             <span>{t.bom.depositLabel}</span>
-            <span className="font-mono-tech">{formatCurrency(bomSummary.depositVnd, currency, lang)}</span>
+            <span className="font-mono-tech">{formatCurrency(turnkeySummary.depositVnd, currency, lang)}</span>
           </div>
         </div>
       </section>

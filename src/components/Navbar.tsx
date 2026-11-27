@@ -30,6 +30,7 @@ export function Navbar({
 
   const navLinks = [
     { href: '#planner', label: t.nav.planner },
+    { href: '#tradeoff', label: t.nav.tradeoff },
     { href: '#materials', label: t.nav.materials },
     { href: '#collection', label: t.nav.collection },
     { href: '#bom', label: t.nav.bom },
@@ -56,7 +57,7 @@ export function Navbar({
           </div>
         </a>
 
-        <nav className="hidden items-center gap-7 lg:flex" aria-label="Primary Navigation">
+        <nav className="hidden items-center gap-5 lg:flex" aria-label="Primary Navigation">
           {navLinks.map((link) => (
             <a
               key={link.href}

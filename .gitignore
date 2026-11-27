@@ -7,3 +7,9 @@ dist-ssr
 .env.*
 !.env.example
 coverage
+backend/**/bin/
+backend/**/obj/
+backend/.vs/
+*.user
+*.suo
+TestResults/

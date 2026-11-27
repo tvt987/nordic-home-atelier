@@ -1,4 +1,8 @@
 import { useMemo, useState } from 'react';
+import type {
+  MaterialSpecEvaluation,
+  TurnkeyCombinedBoqSummary,
+} from '../engines/materialOptimizerEngine';
 import {
   exportBomToUtf8Csv,
   formatCurrency,
@@ -38,6 +42,8 @@ interface BomCheckoutSectionProps {
   proposalCode: string;
   projectTitle: string;
   bomSummary: BomSummary;
+  turnkeySummary: TurnkeyCombinedBoqSummary;
+  surfaceEval: MaterialSpecEvaluation | null;
   onUpdateQty: (key: string, delta: number) => void;
   onRemoveLine: (key: string) => void;
   onSyncFromRoom: () => void;
@@ -55,6 +61,8 @@ export function BomCheckoutSection({
   proposalCode,
   projectTitle,
   bomSummary,
+  turnkeySummary,
+  surfaceEval,
   onUpdateQty,
   onRemoveLine,
   onSyncFromRoom,
@@ -68,7 +76,7 @@ export function BomCheckoutSection({
   const [proposalConfirmed, setProposalConfirmed] = useState(false);
 
   const amountDueVnd =
-    paymentMode === 'deposit' ? bomSummary.depositVnd : bomSummary.grandTotalVnd;
+    paymentMode === 'deposit' ? turnkeySummary.depositVnd : turnkeySummary.grandTotalVnd;
 
   const transferMemo = useMemo(() => formatTransferMemo(proposalCode), [proposalCode]);
 
@@ -292,19 +300,40 @@ export function BomCheckoutSection({
                     <div className="flex items-center justify-between text-[var(--ink-muted)]">
                       <span>{t.bom.subtotal}</span>
                       <span className="font-mono-tech font-medium text-[var(--ink)]">
-                        {formatCurrency(bomSummary.subtotalVnd, currency, lang)}
+                        {formatCurrency(turnkeySummary.furnitureSubtotalVnd, currency, lang)}
                       </span>
                     </div>
+                    {surfaceEval && turnkeySummary.surfacesPackageVnd > 0 && (
+                      <div className="flex items-center justify-between text-[var(--walnut)]">
+                        <span>
+                          {t.bom.surfacesPackage} ({surfaceEval.roomAreaM2.toFixed(1)} m²)
+                        </span>
+                        <span
+                          className="font-mono-tech font-semibold"
+                          data-testid="boq-surfaces-line"
+                        >
+                          {formatCurrency(turnkeySummary.surfacesPackageVnd, currency, lang)}
+                        </span>
+                      </div>
+                    )}
+                    {surfaceEval && turnkeySummary.surfacesPackageVnd > 0 && (
+                      <div className="flex items-center justify-between text-[var(--ink-muted)]">
+                        <span>{t.bom.combinedSubtotal}</span>
+                        <span className="font-mono-tech font-medium text-[var(--ink)]">
+                          {formatCurrency(turnkeySummary.combinedSubtotalVnd, currency, lang)}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between text-[var(--ink-muted)]">
                       <span>{t.bom.installation}</span>
                       <span className="font-mono-tech font-medium text-[var(--ink)]">
-                        {formatCurrency(bomSummary.installationFeeVnd, currency, lang)}
+                        {formatCurrency(turnkeySummary.installationFeeVnd, currency, lang)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[var(--ink-muted)]">
                       <span>{t.bom.vat}</span>
                       <span className="font-mono-tech font-medium text-[var(--ink)]">
-                        {formatCurrency(bomSummary.vatVnd, currency, lang)}
+                        {formatCurrency(turnkeySummary.vatVnd, currency, lang)}
                       </span>
                     </div>
                     <div
@@ -312,8 +341,11 @@ export function BomCheckoutSection({
                       style={{ borderColor: 'var(--border)' }}
                     >
                       <span className="text-sm font-semibold">{t.bom.grandTotal}</span>
-                      <span className="font-mono-tech text-lg font-semibold text-[var(--ink)]">
-                        {formatCurrency(bomSummary.grandTotalVnd, currency, lang)}
+                      <span
+                        className="font-mono-tech text-lg font-semibold text-[var(--ink)]"
+                        data-testid="boq-grand-total"
+                      >
+                        {formatCurrency(turnkeySummary.grandTotalVnd, currency, lang)}
                       </span>
                     </div>
                     <div
@@ -321,8 +353,18 @@ export function BomCheckoutSection({
                       style={{ backgroundColor: 'var(--sage-soft)', color: 'var(--sage)' }}
                     >
                       <span className="font-semibold">{t.bom.depositLabel}</span>
-                      <span className="font-mono-tech text-sm font-bold">
-                        {formatCurrency(bomSummary.depositVnd, currency, lang)}
+                      <span
+                        className="font-mono-tech text-sm font-bold"
+                        data-testid="boq-deposit-total"
+                      >
+                        {formatCurrency(turnkeySummary.depositVnd, currency, lang)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1 font-mono-tech text-[10px] text-[var(--ink-faint)]">
+                      <span>{t.bom.carbonLeadNote}</span>
+                      <span>
+                        {turnkeySummary.totalEmbodiedCarbonKgCo2e.toLocaleString('en-US')} kg CO₂e ·{' '}
+                        {turnkeySummary.criticalPathWeeks}w
                       </span>
                     </div>
                   </div>

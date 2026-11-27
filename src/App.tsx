@@ -1,11 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { FurnitureId } from './engines/catalog';
 import {
+  computeCombinedLeadWeeks,
   DEFAULT_FABRIC_ID,
   DEFAULT_WOOD_ID,
   type FabricFinishId,
   type WoodFinishId,
 } from './engines/materials';
+import {
+  calculateTurnkeyCombinedSummary,
+  DEFAULT_KELVIN,
+  DEFAULT_SURFACE_SELECTION,
+  evaluateMaterialSpecification,
+  type SurfaceTierSelection,
+} from './engines/materialOptimizerEngine';
 import {
   buildBomFromPlacedRoom,
   calculateBomSummary,
@@ -24,14 +32,53 @@ import {
   type RoomDimensions,
 } from './engines/roomPlanner';
 import { TRANSLATIONS, type Language } from './i18n/translations';
-import { BomCheckoutSection, type ClientProposalInfo } from './components/BomCheckoutSection';
-import { CollectionSection } from './components/CollectionSection';
+import type { ClientProposalInfo } from './components/BomCheckoutSection';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
-import { MaterialRenovationSection } from './components/MaterialRenovationSection';
 import { Navbar } from './components/Navbar';
-import { PrintableProposal } from './components/PrintableProposal';
-import { RoomPlannerSection, type SavedRoomDesign } from './components/RoomPlannerSection';
+import type { SavedRoomDesign } from './components/RoomPlannerSection';
+
+const RoomPlannerSection = lazy(() =>
+  import('./components/RoomPlannerSection').then((m) => ({ default: m.RoomPlannerSection }))
+);
+const MaterialTradeoffLab = lazy(() =>
+  import('./components/MaterialTradeoffLab').then((m) => ({ default: m.MaterialTradeoffLab }))
+);
+const MaterialRenovationSection = lazy(() =>
+  import('./components/MaterialRenovationSection').then((m) => ({
+    default: m.MaterialRenovationSection,
+  }))
+);
+const CollectionSection = lazy(() =>
+  import('./components/CollectionSection').then((m) => ({ default: m.CollectionSection }))
+);
+const BomCheckoutSection = lazy(() =>
+  import('./components/BomCheckoutSection').then((m) => ({ default: m.BomCheckoutSection }))
+);
+const PrintableProposal = lazy(() =>
+  import('./components/PrintableProposal').then((m) => ({ default: m.PrintableProposal }))
+);
+
+function SectionSuspenseFallback({ label }: { label: string }) {
+  return (
+    <div
+      className="no-print border-b py-16"
+      style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-subtle)' }}
+      aria-busy="true"
+    >
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div
+          className="flex h-44 items-center justify-center rounded-2xl border"
+          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+        >
+          <span className="font-mono-tech text-[11px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
+            Loading {label}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const STORAGE_KEYS = {
   workspace: 'nordic_atelier_workspace_v1',
@@ -119,6 +166,13 @@ export function App() {
   );
   const [savedDesigns, setSavedDesigns] = useState<SavedRoomDesign[]>(() => loadSavedPlans());
 
+  // Lighting & Material Finish Cost/Carbon Tradeoff Optimizer state
+  const [surfaceSelection, setSurfaceSelection] = useState<SurfaceTierSelection>(
+    DEFAULT_SURFACE_SELECTION
+  );
+  const [kelvin, setKelvin] = useState<number>(DEFAULT_KELVIN);
+  const [includeSurfacesInBom, setIncludeSurfacesInBom] = useState<boolean>(true);
+
   const [bomCart, setBomCart] = useState<BomCartEntry[]>(() =>
     buildBomFromPlacedRoom(
       initialWorkspace.items,
@@ -175,6 +229,19 @@ export function App() {
 
   const metrics = useMemo(() => analyzeRoomLayout(room, items), [room, items]);
   const bomSummary = useMemo(() => calculateBomSummary(bomCart), [bomCart]);
+  const surfaceEval = useMemo(
+    () => evaluateMaterialSpecification(surfaceSelection, metrics.areaM2),
+    [surfaceSelection, metrics.areaM2]
+  );
+  const furnitureLeadWeeks = useMemo(
+    () => computeCombinedLeadWeeks(woodId, fabricId),
+    [woodId, fabricId]
+  );
+  const activeSurfaceForBoq = includeSurfacesInBom ? surfaceEval : null;
+  const turnkeySummary = useMemo(
+    () => calculateTurnkeyCombinedSummary(bomSummary, activeSurfaceForBoq, furnitureLeadWeeks),
+    [bomSummary, activeSurfaceForBoq, furnitureLeadWeeks]
+  );
 
   const activeProjectTitle = useMemo(() => {
     if (activePresetId === 'custom') {
@@ -309,84 +376,114 @@ export function App() {
           metrics={metrics}
         />
 
-        <RoomPlannerSection
-          t={t}
-          lang={lang}
-          currency={currency}
-          room={room}
-          onChangeRoom={handleChangeRoom}
-          items={items}
-          onChangeItems={handleChangeItems}
-          selectedId={selectedId}
-          onSelectId={setSelectedId}
-          activePresetId={activePresetId}
-          onLoadPreset={handleLoadPreset}
-          onPlaceFurniture={handlePlaceFurniture}
-          woodId={woodId}
-          fabricId={fabricId}
-          metrics={metrics}
-          savedDesigns={savedDesigns}
-          onSaveDesign={handleSaveDesign}
-          onLoadSavedDesign={handleLoadSavedDesign}
-          onDeleteSavedDesign={handleDeleteSavedDesign}
-          onSyncRoomToBom={handleSyncRoomToBom}
-        />
+        <Suspense fallback={<SectionSuspenseFallback label="2D CAD Room Planner" />}>
+          <RoomPlannerSection
+            t={t}
+            lang={lang}
+            currency={currency}
+            room={room}
+            onChangeRoom={handleChangeRoom}
+            items={items}
+            onChangeItems={handleChangeItems}
+            selectedId={selectedId}
+            onSelectId={setSelectedId}
+            activePresetId={activePresetId}
+            onLoadPreset={handleLoadPreset}
+            onPlaceFurniture={handlePlaceFurniture}
+            woodId={woodId}
+            fabricId={fabricId}
+            metrics={metrics}
+            savedDesigns={savedDesigns}
+            onSaveDesign={handleSaveDesign}
+            onLoadSavedDesign={handleLoadSavedDesign}
+            onDeleteSavedDesign={handleDeleteSavedDesign}
+            onSyncRoomToBom={handleSyncRoomToBom}
+          />
+        </Suspense>
 
-        <MaterialRenovationSection
-          t={t}
-          lang={lang}
-          currency={currency}
-          woodId={woodId}
-          onSelectWood={setWoodId}
-          fabricId={fabricId}
-          onSelectFabric={setFabricId}
-        />
+        <Suspense fallback={<SectionSuspenseFallback label="Cost & Carbon Tradeoff Lab" />}>
+          <MaterialTradeoffLab
+            t={t}
+            lang={lang}
+            currency={currency}
+            roomAreaM2={metrics.areaM2}
+            selection={surfaceSelection}
+            onChangeSelection={setSurfaceSelection}
+            evaluation={surfaceEval}
+            kelvin={kelvin}
+            onChangeKelvin={setKelvin}
+            includeInBoq={includeSurfacesInBom}
+            onToggleIncludeInBoq={() => setIncludeSurfacesInBom((prev) => !prev)}
+          />
+        </Suspense>
 
-        <CollectionSection
-          t={t}
-          lang={lang}
-          currency={currency}
-          woodId={woodId}
-          fabricId={fabricId}
-          onPlaceOnPlan={handlePlaceFromCollection}
-          onAddToBom={handleAddToBom}
-        />
+        <Suspense fallback={<SectionSuspenseFallback label="Material Swatch & Renovation Studio" />}>
+          <MaterialRenovationSection
+            t={t}
+            lang={lang}
+            currency={currency}
+            woodId={woodId}
+            onSelectWood={setWoodId}
+            fabricId={fabricId}
+            onSelectFabric={setFabricId}
+          />
+        </Suspense>
 
-        <BomCheckoutSection
+        <Suspense fallback={<SectionSuspenseFallback label="Bespoke Furniture Collection" />}>
+          <CollectionSection
+            t={t}
+            lang={lang}
+            currency={currency}
+            woodId={woodId}
+            fabricId={fabricId}
+            onPlaceOnPlan={handlePlaceFromCollection}
+            onAddToBom={handleAddToBom}
+          />
+        </Suspense>
+
+        <Suspense fallback={<SectionSuspenseFallback label="Turnkey BOQ & VietQR Settlement" />}>
+          <BomCheckoutSection
+            t={t}
+            lang={lang}
+            currency={currency}
+            proposalCode={proposalCode}
+            projectTitle={activeProjectTitle}
+            bomSummary={bomSummary}
+            turnkeySummary={turnkeySummary}
+            surfaceEval={activeSurfaceForBoq}
+            onUpdateQty={handleUpdateBomQty}
+            onRemoveLine={handleRemoveBomLine}
+            onSyncFromRoom={handleSyncRoomToBom}
+            onPrintProposal={handlePrintProposal}
+            clientInfo={clientInfo}
+            onChangeClientInfo={setClientInfo}
+            paymentMode={paymentMode}
+            onChangePaymentMode={setPaymentMode}
+          />
+        </Suspense>
+      </main>
+
+      <Footer t={t} />
+
+      <Suspense fallback={null}>
+        <PrintableProposal
           t={t}
           lang={lang}
           currency={currency}
           proposalCode={proposalCode}
           projectTitle={activeProjectTitle}
+          room={room}
+          items={items}
+          metrics={metrics}
+          woodId={woodId}
+          fabricId={fabricId}
           bomSummary={bomSummary}
-          onUpdateQty={handleUpdateBomQty}
-          onRemoveLine={handleRemoveBomLine}
-          onSyncFromRoom={handleSyncRoomToBom}
-          onPrintProposal={handlePrintProposal}
+          turnkeySummary={turnkeySummary}
+          surfaceEval={activeSurfaceForBoq}
           clientInfo={clientInfo}
-          onChangeClientInfo={setClientInfo}
           paymentMode={paymentMode}
-          onChangePaymentMode={setPaymentMode}
         />
-      </main>
-
-      <Footer t={t} />
-
-      <PrintableProposal
-        t={t}
-        lang={lang}
-        currency={currency}
-        proposalCode={proposalCode}
-        projectTitle={activeProjectTitle}
-        room={room}
-        items={items}
-        metrics={metrics}
-        woodId={woodId}
-        fabricId={fabricId}
-        bomSummary={bomSummary}
-        clientInfo={clientInfo}
-        paymentMode={paymentMode}
-      />
+      </Suspense>
     </div>
   );
 }
