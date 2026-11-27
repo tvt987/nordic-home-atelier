@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --bg: #f6f3ee;
+  --surface: #fffdf9;
+  --surface-elevated: #ece6dc;
+  --surface-subtle: #f1ece3;
+  --ink: #1c1917;
+  --ink-muted: #5d544a;
+  --ink-faint: #8c8276;
+  --border: #ddd4c7;
+  --border-strong: #bfb2a0;
+  --walnut: #7c5335;
+  --walnut-deep: #5e3d26;
+  --walnut-soft: rgba(124, 83, 53, 0.1);
+  --btn-primary-bg: #7c5335;
+  --btn-primary-ink: #fffdf9;
+  --sage: #4d6b53;
+  --sage-soft: rgba(77, 107, 83, 0.12);
+  --terracotta: #b4532a;
+  --terracotta-soft: rgba(180, 83, 42, 0.12);
+  --canvas-bg: #fffdf9;
+  --canvas-grid-minor: #ebe4d9;
+  --canvas-grid-major: #d2c7b7;
+  --canvas-wall: #24201c;
+  --shadow-soft: 0 20px 50px -28px rgba(28, 25, 23, 0.18);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #11100e;
+  --surface: #1a1815;
+  --surface-elevated: #23201c;
+  --surface-subtle: #151310;
+  --ink: #f4efe6;
+  --ink-muted: #aba295;
+  --ink-faint: #756d62;
+  --border: #2e2923;
+  --border-strong: #463f36;
+  --walnut: #c8966b;
+  --walnut-deep: #d9aa82;
+  --walnut-soft: rgba(200, 150, 107, 0.16);
+  --btn-primary-bg: #c8966b;
+  --btn-primary-ink: #14120f;
+  --sage: #7ea886;
+  --sage-soft: rgba(126, 168, 134, 0.16);
+  --terracotta: #e07b50;
+  --terracotta-soft: rgba(224, 123, 80, 0.18);
+  --canvas-bg: #171512;
+  --canvas-grid-minor: #24201b;
+  --canvas-grid-major: #363029;
+  --canvas-wall: #dfd6c8;
+  --shadow-soft: 0 24px 54px -26px rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--bg);
+    color: var(--ink);
+    font-family: 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg);
+    color: var(--ink);
+    overflow-x: clip;
+    transition: background-color 220ms ease, color 220ms ease;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+}
+
+.font-display {
+  font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Custom architectural range slider */
+input[type="range"].atelier-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 2px;
+  background: var(--border-strong);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].atelier-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: var(--walnut);
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--walnut);
+  transition: transform 140ms ease;
+}
+
+input[type="range"].atelier-range::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].atelier-range::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: var(--walnut);
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--walnut);
+}
+
+/* Printable A4 Proposal Sheet */
+.print-proposal-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #1c1917 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-proposal-sheet {
+    display: block !important;
+  }
+}
