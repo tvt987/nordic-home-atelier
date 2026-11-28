@@ -3,6 +3,7 @@ export type Language = 'en' | 'vi';
 export interface Translations {
   nav: {
     planner: string;
+    daylightLab: string;
     tradeoff: string;
     materials: string;
     collection: string;
@@ -133,6 +134,51 @@ export interface Translations {
     excludedStatus: string;
     weeksUnit: string;
   };
+  daylightLab: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    syncRoomBtn: string;
+    studioPassBadge: string;
+    studioAdvisoryBadge: string;
+    moduleDaylightTitle: string;
+    moduleDaylightSub: string;
+    latitudeLabel: string;
+    seasonLabel: string;
+    seasonSummer: string;
+    seasonEquinox: string;
+    seasonWinter: string;
+    orientationLabel: string;
+    glazingLabel: string;
+    roomWidthLabel: string;
+    roomDepthLabel: string;
+    ceilingHeightLabel: string;
+    wwrLabel: string;
+    metricDf: string;
+    metricLux: string;
+    metricDgp: string;
+    metricCooling: string;
+    recommendationTitle: string;
+    contoursCaption: string;
+    moduleNkbaTitle: string;
+    moduleNkbaSub: string;
+    nkbaPresetsLabel: string;
+    nkbaIslandLabel: string;
+    nkbaIslandHint: string;
+    nkbaPerimeterLabel: string;
+    nkbaAutoOptimizeBtn: string;
+    nkbaOptimizedNotice: string;
+    nkbaRuleLegend: string;
+    moduleSabineTitle: string;
+    moduleSabineSub: string;
+    sabineFormulaLabel: string;
+    sabineTargetBandLabel: string;
+    sabineOakSlats: string;
+    sabineBoucleDrapery: string;
+    sabineWoolRug: string;
+    sabineMicrocement: string;
+    sabineBreakdownTitle: string;
+  };
   collection: {
     eyebrow: string;
     title: string;
@@ -217,15 +263,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   en: {
     nav: {
       planner: '2D Planner',
-      tradeoff: 'Cost & Carbon Lab',
-      materials: 'Materials & Renovation',
+      daylightLab: 'Daylight Lab',
+      tradeoff: 'Cost & Carbon',
+      materials: 'Materials',
       collection: 'Collection',
       bom: 'BOM & VietQR',
       printProposal: 'A4 Proposal',
       bomCountLabel: 'BOM',
     },
     hero: {
-      eyebrow: 'COPENHAGEN × KYOTO × SAIGON — ATELIER 09',
+      eyebrow: 'v3.0 STUDIO · COPENHAGEN × KYOTO × SAIGON',
       titleLine1: 'Architecture of',
       titleLine2: 'Quiet Living',
       subtitle:
@@ -352,6 +399,52 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       excludedStatus: 'Standalone Study',
       weeksUnit: 'weeks',
     },
+    daylightLab: {
+      eyebrow: 'v3.0 ARCHITECTURAL BUILDING-SCIENCE & ERGONOMICS STUDIO',
+      title: 'Daylight Compass, NKBA Kitchen Ergonomics & Sabine Acoustics',
+      subtitle:
+        'Audit natural daylighting (BRE/EN 17037), Wienold glare probability (DGP), tropical vs. Nordic solar heat gain, NKBA kitchen work-triangle ergonomics, and Sabine RT60 reverberation time with full .NET 10 physics parity.',
+      syncRoomBtn: 'Sync 2D Room Envelope',
+      studioPassBadge: 'Building-Science Verified',
+      studioAdvisoryBadge: 'Architectural Tuning Needed',
+      moduleDaylightTitle: 'Architectural Daylight & Solar-Gain Compass',
+      moduleDaylightSub: 'Live solar azimuth geometry, glazing SHGC cooling load, and interior lux contours',
+      latitudeLabel: 'Latitude Climate',
+      seasonLabel: 'Solar Season',
+      seasonSummer: 'Summer Solstice',
+      seasonEquinox: 'Equinox',
+      seasonWinter: 'Winter Solstice',
+      orientationLabel: 'Facade Orientation',
+      glazingLabel: 'Architectural Glazing',
+      roomWidthLabel: 'Facade Width',
+      roomDepthLabel: 'Room Depth',
+      ceilingHeightLabel: 'Ceiling Height',
+      wwrLabel: 'Window-to-Wall Ratio (WWR)',
+      metricDf: 'Daylight Factor (DF)',
+      metricLux: 'Annual Illuminance',
+      metricDgp: 'Glare Probability (DGP)',
+      metricCooling: 'Solar Cooling Load',
+      recommendationTitle: 'Architectural Envelope Verdict',
+      contoursCaption: 'Room-Depth Daylight Lux Decay Contours',
+      moduleNkbaTitle: 'NKBA Kitchen Work-Triangle Validator',
+      moduleNkbaSub: 'Enforces 1.22–2.74m legs (4–9 ft), 4.0–7.9m perimeter (13–26 ft), and <= 30cm clearance',
+      nkbaPresetsLabel: 'Architectural Kitchen Presets',
+      nkbaIslandLabel: 'Island Obstruction (> 30cm)',
+      nkbaIslandHint: 'Simulates an encroaching kitchen island blocking the work triangle path',
+      nkbaPerimeterLabel: 'Total Work-Triangle Perimeter',
+      nkbaAutoOptimizeBtn: 'Auto-Optimize to NKBA Spec',
+      nkbaOptimizedNotice: 'Kitchen work-triangle projected into strict NKBA ERGONOMIC PASS.',
+      nkbaRuleLegend: 'NKBA Spec: 1.22–2.74m / leg · 4.0–7.9m perimeter · <= 30cm island overlap',
+      moduleSabineTitle: 'Sabine Acoustic Comfort (RT60)',
+      moduleSabineSub: 'Material absorption balance targeting 0.35s–0.55s Scandinavian Calm living band',
+      sabineFormulaLabel: 'RT60 = 0.161 × V / A',
+      sabineTargetBandLabel: 'Target Band: 0.35s – 0.55s (Scandinavian Calm)',
+      sabineOakSlats: 'Nordic Oak Acoustic Slats',
+      sabineBoucleDrapery: 'Bouclé Drapery Coverage',
+      sabineWoolRug: 'Hand-Loomed Wool Rug',
+      sabineMicrocement: 'Exposed Microcement',
+      sabineBreakdownTitle: 'Equivalent Absorption Breakdown (Sabins)',
+    },
     collection: {
       eyebrow: 'CURATED ARCHITECTURAL OBJECTS',
       title: 'The 10-Piece Bespoke Collection',
@@ -446,15 +539,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   vi: {
     nav: {
       planner: 'Mặt Bằng 2D',
+      daylightLab: 'Ánh Sáng Lab',
       tradeoff: 'Chi Phí & Carbon',
-      materials: 'Vật Liệu & Cải Tạo',
+      materials: 'Vật Liệu',
       collection: 'Bộ Sưu Tập',
-      bom: 'Dự Toán & VietQR',
+      bom: 'Dự Toán',
       printProposal: 'In Hồ Sơ A4',
       bomCountLabel: 'BOM',
     },
     hero: {
-      eyebrow: 'COPENHAGEN × KYOTO × SÀI GÒN — ATELIER 09',
+      eyebrow: 'v3.0 STUDIO · COPENHAGEN × KYOTO × SÀI GÒN',
       titleLine1: 'Kiến Trúc Của',
       titleLine2: 'Không Gian Tĩnh Lặng',
       subtitle:
@@ -580,6 +674,52 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       includedStatus: 'Đang Đồng Bộ BOQ',
       excludedStatus: 'Phân Tích Độc Lập',
       weeksUnit: 'tuần',
+    },
+    daylightLab: {
+      eyebrow: 'v3.0 PHÒNG KHOA HỌC KIẾN TRÚC & CÔNG THÁI HỌC KHÔNG GIAN',
+      title: 'La Bàn Ánh Sáng, Tam Giác Bếp NKBA & Tiêu Âm Sabine RT60',
+      subtitle:
+        'Kiểm định hệ số chiếu sáng tự nhiên (BRE/EN 17037), xác suất chói lóa Wienold (DGP), tải nhiệt bức xạ Sài Gòn vs. Copenhagen, chuẩn công thái bếp NKBA và thời gian vang âm Sabine RT60 đồng nhất với API .NET 10.',
+      syncRoomBtn: 'Đồng Bộ Kích Thước Phòng 2D',
+      studioPassBadge: 'Đạt Chuẩn Khoa Học Kiến Trúc',
+      studioAdvisoryBadge: 'Cần Hiệu Chỉnh Thông Số',
+      moduleDaylightTitle: 'La Bàn Ánh Sáng Tự Nhiên & Bức Xạ Mặt Trời',
+      moduleDaylightSub: 'Mô phỏng phương vị nắng trực tiếp, tải lạnh qua kính SHGC và đường đồng mức Lux',
+      latitudeLabel: 'Vĩ Độ Khí Hậu',
+      seasonLabel: 'Mùa Mặt Trời',
+      seasonSummer: 'Hạ Chí',
+      seasonEquinox: 'Xuân / Thu Phân',
+      seasonWinter: 'Đông Chí',
+      orientationLabel: 'Hướng Mặt Đứng Kính',
+      glazingLabel: 'Hệ Kính Kiến Trúc',
+      roomWidthLabel: 'Rộng Mặt Đứng',
+      roomDepthLabel: 'Chiều Sâu Phòng',
+      ceilingHeightLabel: 'Chiều Cao Trần',
+      wwrLabel: 'Tỷ Lệ Kính / Tường (WWR)',
+      metricDf: 'Hệ Số Sáng Tự Nhiên (DF)',
+      metricLux: 'Độ Rọi Năm (Lux)',
+      metricDgp: 'Xác Suất Chói Lóa (DGP)',
+      metricCooling: 'Tải Nhiệt Làm Mát',
+      recommendationTitle: 'Khuyến Nghị Vỏ Bao Che Kiến Trúc',
+      contoursCaption: 'Phân Bố Suy Giảm Độ Rọi Theo Chiều Sâu Phòng',
+      moduleNkbaTitle: 'Kiểm Định Tam Giác Công Thái Bếp NKBA',
+      moduleNkbaSub: 'Chuẩn cạnh 1.22–2.74m (4–9 ft), chu vi 4.0–7.9m (13–26 ft), đảo bếp không lấn > 30cm',
+      nkbaPresetsLabel: 'Bố Cục Bếp Mẫu Kiến Trúc',
+      nkbaIslandLabel: 'Vật Cản Đảo Bếp (> 30cm)',
+      nkbaIslandHint: 'Mô phỏng góc đảo bếp lấn vào đường di chuyển tam giác làm việc',
+      nkbaPerimeterLabel: 'Tổng Chu Vi Tam Giác Bếp',
+      nkbaAutoOptimizeBtn: 'Tự Động Tối Ưu Chuẩn NKBA',
+      nkbaOptimizedNotice: 'Đã hiệu chỉnh 3 cạnh bếp và đảo bếp về chuẩn ERGONOMIC PASS.',
+      nkbaRuleLegend: 'Chuẩn NKBA: 1.22–2.74m / cạnh · chu vi 4.0–7.9m · đảo bếp lấn <= 30cm',
+      moduleSabineTitle: 'Tiện Nghi Âm Học Sabine (RT60)',
+      moduleSabineSub: 'Phối hợp vật liệu hút âm nhắm tới dải tĩnh lặng Bắc Âu 0.35s–0.55s',
+      sabineFormulaLabel: 'RT60 = 0.161 × V / A',
+      sabineTargetBandLabel: 'Dải Chuẩn Phòng Khách: 0.35s – 0.55s (Tĩnh Lặng Bắc Âu)',
+      sabineOakSlats: 'Nan Gỗ Sồi Tiêu Âm',
+      sabineBoucleDrapery: 'Độ Phủ Rèm Vải Bouclé',
+      sabineWoolRug: 'Thảm Len Dệt Tay',
+      sabineMicrocement: 'Bề Mặt Microcement Thô',
+      sabineBreakdownTitle: 'Phân Tích Diện Tích Hút Âm Tương Đương (Sabins)',
     },
     collection: {
       eyebrow: 'TÁC PHẨM NỘI THẤT KIẾN TRÚC',

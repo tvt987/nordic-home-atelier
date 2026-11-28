@@ -30,6 +30,7 @@ export function Navbar({
 
   const navLinks = [
     { href: '#planner', label: t.nav.planner },
+    { href: '#daylight-lab', label: t.nav.daylightLab },
     { href: '#tradeoff', label: t.nav.tradeoff },
     { href: '#materials', label: t.nav.materials },
     { href: '#collection', label: t.nav.collection },
@@ -40,7 +41,7 @@ export function Navbar({
     <header
       className="no-print sticky top-0 z-40 border-b backdrop-blur-md transition-colors"
       style={{
-        backgroundColor: theme === 'light' ? 'rgba(246, 243, 238, 0.9)' : 'rgba(17, 16, 14, 0.9)',
+        backgroundColor: theme === 'light' ? 'rgba(247, 245, 240, 0.92)' : 'rgba(17, 16, 14, 0.9)',
         borderColor: 'var(--border)',
       }}
     >
@@ -48,21 +49,29 @@ export function Navbar({
         <a href="#top" className="flex items-center gap-2 shrink-0">
           <BrandMarkIcon className="h-6 w-6 text-[var(--walnut)] sm:h-7 sm:w-7" />
           <div className="leading-none">
-            <span className="font-display block text-base font-semibold tracking-[0.11em] uppercase sm:text-lg sm:tracking-[0.14em]">
-              Nordic Atelier
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-display block text-base font-semibold tracking-[0.11em] uppercase sm:text-lg sm:tracking-[0.14em]">
+                Nordic Atelier
+              </span>
+              <span
+                className="font-mono-tech hidden rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--walnut)] sm:inline-block"
+                style={{ backgroundColor: 'var(--walnut-soft)', borderColor: 'var(--walnut)' }}
+              >
+                v3.0
+              </span>
+            </div>
             <span className="font-mono-tech hidden text-[10px] tracking-[0.2em] uppercase text-[var(--ink-faint)] sm:block">
               Copenhagen · Kyoto
             </span>
           </div>
         </a>
 
-        <nav className="hidden items-center gap-5 lg:flex" aria-label="Primary Navigation">
+        <nav className="hidden items-center gap-4 lg:flex" aria-label="Primary Navigation">
           {navLinks.map((link) => (
             <a
               key={link.href}
               href={link.href}
-              className="text-xs font-medium tracking-[0.12em] uppercase text-[var(--ink-muted)] transition-colors hover:text-[var(--ink)]"
+              className="whitespace-nowrap text-[11px] font-medium tracking-[0.1em] uppercase text-[var(--ink-muted)] transition-colors hover:text-[var(--ink)]"
             >
               {link.label}
             </a>

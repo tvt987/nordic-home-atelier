@@ -41,6 +41,11 @@ import type { SavedRoomDesign } from './components/RoomPlannerSection';
 const RoomPlannerSection = lazy(() =>
   import('./components/RoomPlannerSection').then((m) => ({ default: m.RoomPlannerSection }))
 );
+const DaylightErgonomicsLab = lazy(() =>
+  import('./components/DaylightErgonomicsLab').then((m) => ({
+    default: m.DaylightErgonomicsLab,
+  }))
+);
 const MaterialTradeoffLab = lazy(() =>
   import('./components/MaterialTradeoffLab').then((m) => ({ default: m.MaterialTradeoffLab }))
 );
@@ -399,6 +404,10 @@ export function App() {
             onDeleteSavedDesign={handleDeleteSavedDesign}
             onSyncRoomToBom={handleSyncRoomToBom}
           />
+        </Suspense>
+
+        <Suspense fallback={<SectionSuspenseFallback label="Daylight, NKBA & Sabine Acoustics Studio" />}>
+          <DaylightErgonomicsLab t={t} lang={lang} activeRoom={room} />
         </Suspense>
 
         <Suspense fallback={<SectionSuspenseFallback label="Cost & Carbon Tradeoff Lab" />}>

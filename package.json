@@ -1,9 +1,9 @@
 {
   "name": "nordic-home-atelier",
   "private": true,
-  "version": "1.0.0",
+  "version": "3.0.0",
   "type": "module",
-  "description": "Nordic Atelier — Luxury Scandinavian-Japanese Bespoke Furniture & Interactive 2D Architectural Room Planner",
+  "description": "Nordic Atelier v3.0 — Scandinavian Architectural Interior, Daylight/NKBA/Sabine Building-Science Studio & Interactive 2D CAD Room Planner",
   "scripts": {
     "dev": "vite --port 4340",
     "build": "tsc -b && vite build",

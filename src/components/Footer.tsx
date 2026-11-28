@@ -54,7 +54,7 @@ export function Footer({ t }: FooterProps) {
 
         <div className="mt-6 flex flex-col items-start justify-between gap-2 text-[11px] text-[var(--ink-faint)] sm:flex-row sm:items-center">
           <p>{t.footer.rights}</p>
-          <p className="font-mono-tech">MUJI × FRITZ HANSEN WARM MINIMALISM · METRIC CAD</p>
+          <p className="font-mono-tech">NORDIC ATELIER v3.0 · EN 17037 DAYLIGHT · NKBA · SABINE RT60</p>
         </div>
       </div>
     </footer>

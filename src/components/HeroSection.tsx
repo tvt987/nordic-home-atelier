@@ -51,12 +51,12 @@ export function HeroSection({ t, lang, woodId, fabricId, metrics }: HeroSectionP
                 <ArrowRightIcon className="h-4 w-4" />
               </a>
               <a
-                href="#materials"
+                href="#daylight-lab"
                 className="inline-flex items-center gap-2 rounded-full border px-5 py-3 text-xs font-semibold tracking-[0.12em] uppercase text-[var(--ink)] transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)]"
                 style={{ backgroundColor: 'var(--surface)' }}
               >
                 <SlidersIcon className="h-3.5 w-3.5" />
-                <span>{t.hero.ctaMaterials}</span>
+                <span>{t.nav.daylightLab}</span>
               </a>
             </div>
 

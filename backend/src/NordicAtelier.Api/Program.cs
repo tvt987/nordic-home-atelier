@@ -24,6 +24,7 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddSingleton<FloorplanValidator>();
+builder.Services.AddSingleton<DaylightErgonomicsService>();
 builder.Services.AddSingleton<TurnkeyBoqCalculator>();
 builder.Services.AddSingleton<IConsultationBookingStore, InMemoryConsultationBookingStore>();
 
@@ -36,7 +37,7 @@ app.MapGet("/health", () => Results.Ok(new
 {
     status = "healthy",
     service = "nordic-atelier-api",
-    version = "2.0.0",
+    version = "3.0.0",
     runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
     timestampUtc = DateTimeOffset.UtcNow,
 }));
@@ -63,6 +64,23 @@ v1.MapPost("/floorplan/validate", (FloorplanValidationRequest request, Floorplan
         return Results.ValidationProblem(
             new Dictionary<string, string[]> { ["floorplan"] = errors.ToArray() },
             title: "Invalid floorplan validation request",
+            statusCode: StatusCodes.Status400BadRequest
+        );
+    }
+
+    return Results.Ok(result);
+});
+
+v1.MapPost("/spatial/daylight-ergonomics", (
+    DaylightErgonomicsRequest request,
+    DaylightErgonomicsService service) =>
+{
+    var (result, errors) = service.Evaluate(request);
+    if (errors.Count > 0 || result is null)
+    {
+        return Results.ValidationProblem(
+            new Dictionary<string, string[]> { ["daylightErgonomics"] = errors.ToArray() },
+            title: "Invalid daylight, ergonomics, or acoustics request",
             statusCode: StatusCodes.Status400BadRequest
         );
     }

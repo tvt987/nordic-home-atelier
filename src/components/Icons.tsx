@@ -222,3 +222,41 @@ export function ClockLeadIcon({ className = 'w-4 h-4' }: IconProps) {
     </svg>
   );
 }
+
+export function CompassRoseIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className={className} aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <polygon points="15.8,8.2 13.4,13.4 8.2,15.8 10.6,10.6" strokeLinejoin="round" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function TriangleRulerIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className={className} aria-hidden="true">
+      <path d="M12 4.2 20.2 19H3.8L12 4.2Z" strokeLinejoin="round" />
+      <circle cx="12" cy="5.2" r="1.4" fill="currentColor" />
+      <circle cx="19.4" cy="18.6" r="1.4" fill="currentColor" />
+      <circle cx="4.6" cy="18.6" r="1.4" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function SoundWaveIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <path d="M4 12v0M8 8.5v7M12 5v14M16 9.5v5M20 11v2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function SparkOptimizeIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className={className} aria-hidden="true">
+      <path d="M12 3v3.5M12 17.5V21M3 12h3.5M17.5 12H21M6.3 6.3l2.3 2.3M15.4 15.4l2.3 2.3M17.7 6.3l-2.3 2.3M8.6 15.4l-2.3 2.3" strokeLinecap="round" />
+      <circle cx="12" cy="12" r="2.6" />
+    </svg>
+  );
+}

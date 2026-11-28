@@ -20,6 +20,9 @@ export default defineConfig({
           if (normalized.includes('/node_modules/qrcode/')) {
             return 'qrcode';
           }
+          if (normalized.includes('/src/engines/daylightErgonomicsEngine')) {
+            return 'daylight-engine';
+          }
           if (normalized.includes('/src/engines/')) {
             return 'engines';
           }

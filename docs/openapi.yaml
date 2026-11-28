@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
-  title: Nordic Home Atelier Spatial & Turnkey BOQ API
-  version: 2.0.0
-  summary: Deterministic .NET 10 2D AABB Floorplan Validator, Turnkey BOQ & Budget Auto-Fit Engine, and Idempotent Studio Consultation Booking API.
+  title: Nordic Home Atelier Spatial, Building-Science & Turnkey BOQ API
+  version: 3.0.0
+  summary: Deterministic .NET 10 2D AABB Floorplan Validator, Daylight/NKBA/Sabine Building-Science Engine, Turnkey BOQ & Budget Auto-Fit Solver, and Idempotent Studio Consultation Booking API.
   description: |
-    Production API backing **Nordic Home Atelier v2.0** (Copenhagen × Kyoto × Saigon architectural interior platform).
-    Provides millimeter-precision 2D AABB collision & 800mm ergonomic corridor auditing, multi-surface turnkey BOQ
+    Production API backing **Nordic Home Atelier v3.0** (Copenhagen × Kyoto × Saigon architectural interior & building-science studio).
+    Provides millimeter-precision 2D AABB collision & 800mm ergonomic corridor auditing, BRE/EN 17037 daylight factor & Wienold DGP solar-gain physics,
+    NKBA kitchen work-triangle ergonomics validation & auto-optimization, Sabine RT60 room acoustics, multi-surface turnkey BOQ
     cost/embodied-carbon calculation with an exhaustive 81-state Target Budget Auto-Fit solver, and race-safe
     idempotent studio design-review slot reservation.
   contact:
@@ -53,7 +54,7 @@ paths:
                     example: nordic-atelier-api
                   version:
                     type: string
-                    example: 2.0.0
+                    example: 3.0.0
                   runtime:
                     type: string
                     example: .NET 10.0.12
@@ -133,6 +134,31 @@ paths:
                 $ref: '#/components/schemas/FloorplanValidationResult'
         '400':
           description: Invalid room dimensions, duplicate instanceId, unknown catalogId, or non-90° rotation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/spatial/daylight-ergonomics:
+    post:
+      tags: [Spatial]
+      summary: Evaluate architectural daylighting & solar-gain, NKBA kitchen work-triangle ergonomics, and Sabine RT60 room acoustics
+      operationId: evaluateDaylightErgonomics
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DaylightErgonomicsRequest'
+      responses:
+        '200':
+          description: Deterministic building-science physics bundle computed (with optional NKBA auto-optimization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DaylightErgonomicsResponse'
+        '400':
+          description: Invalid orientation, glazingType, season, latitudePreset, dimensions, WWR, NKBA leg, or acoustic percentages
           content:
             application/problem+json:
               schema:
@@ -441,6 +467,184 @@ components:
         clearanceViolations:
           type: array
           items: { $ref: '#/components/schemas/ClearanceViolation' }
+
+    DaylightSolarRequest:
+      type: object
+      required:
+        - roomWidthM
+        - roomDepthM
+        - ceilingHeightM
+        - windowToWallRatioPct
+        - orientation
+        - glazingType
+        - season
+        - latitudePreset
+      properties:
+        roomWidthM: { type: number, minimum: 2.5, maximum: 15.0, example: 7.4 }
+        roomDepthM: { type: number, minimum: 2.5, maximum: 15.0, example: 5.4 }
+        ceilingHeightM: { type: number, minimum: 2.4, maximum: 5.5, example: 3.0 }
+        windowToWallRatioPct: { type: number, minimum: 15, maximum: 70, example: 42 }
+        orientation:
+          type: string
+          enum: [N, NE, E, SE, S, SW, W, NW]
+          example: SE
+        glazingType:
+          type: string
+          enum: [single-clear, double-low-e, triple-nordic-argon]
+          example: double-low-e
+        season:
+          type: string
+          enum: [summer-solstice, equinox, winter-solstice]
+          example: equinox
+        latitudePreset:
+          type: string
+          enum: [saigon, copenhagen]
+          example: saigon
+
+    NkbaKitchenRequest:
+      type: object
+      required: [sinkToCooktopM, cooktopToFridgeM, fridgeToSinkM]
+      properties:
+        sinkToCooktopM: { type: number, minimum: 0.5, maximum: 6.0, example: 1.85 }
+        cooktopToFridgeM: { type: number, minimum: 0.5, maximum: 6.0, example: 2.15 }
+        fridgeToSinkM: { type: number, minimum: 0.5, maximum: 6.0, example: 2.05 }
+        islandObstruction: { type: boolean, default: false }
+        islandEncroachmentCm: { type: [integer, 'null'], minimum: 0, maximum: 120, example: 0 }
+
+    SabineAcousticsRequest:
+      type: object
+      required: [oakSlatsWallPct, boucleDraperyPct, woolRugFloorPct, exposedMicrocementPct]
+      properties:
+        oakSlatsWallPct: { type: number, minimum: 0, maximum: 80, example: 40 }
+        boucleDraperyPct: { type: number, minimum: 0, maximum: 100, example: 65 }
+        woolRugFloorPct: { type: number, minimum: 0, maximum: 85, example: 50 }
+        exposedMicrocementPct: { type: number, minimum: 0, maximum: 100, example: 25 }
+
+    DaylightErgonomicsRequest:
+      type: object
+      required: [daylight, kitchen, acoustics]
+      properties:
+        daylight: { $ref: '#/components/schemas/DaylightSolarRequest' }
+        kitchen: { $ref: '#/components/schemas/NkbaKitchenRequest' }
+        acoustics: { $ref: '#/components/schemas/SabineAcousticsRequest' }
+        autoOptimizeKitchen: { type: boolean, default: false }
+
+    DepthLuxContourResult:
+      type: object
+      properties:
+        zoneIndex: { type: integer }
+        labelEn: { type: string }
+        labelVi: { type: string }
+        depthStartM: { type: number }
+        depthEndM: { type: number }
+        estimatedLux: { type: integer }
+        daylightFactorPct: { type: number }
+
+    DaylightSolarResult:
+      type: object
+      properties:
+        roomWidthM: { type: number }
+        roomDepthM: { type: number }
+        ceilingHeightM: { type: number }
+        windowToWallRatioPct: { type: number }
+        floorAreaM2: { type: number }
+        glazingAreaM2: { type: number }
+        roomVolumeM3: { type: number }
+        orientation: { type: string }
+        facadeAzimuthDeg: { type: integer }
+        glazingType: { type: string }
+        season: { type: string }
+        latitudePreset: { type: string }
+        latitudeDeg: { type: number }
+        solarDeclinationDeg: { type: number }
+        peakSolarAltitudeDeg: { type: number }
+        peakSolarAzimuthDeg: { type: number }
+        sunPenetrationDepthM: { type: number }
+        daylightFactorPct: { type: number }
+        annualIlluminanceLux: { type: integer }
+        daylightGlareProbability: { type: number }
+        glareVerdict: { type: string, enum: [Imperceptible, Perceptible, Disturbing] }
+        solarHeatGainWm2: { type: number }
+        solarCoolingLoadBtuM2: { type: number }
+        performanceGrade: { type: string, enum: [Optimal, Advisory, Critical] }
+        recommendationEn: { type: string }
+        recommendationVi: { type: string }
+        depthContours:
+          type: array
+          items: { $ref: '#/components/schemas/DepthLuxContourResult' }
+
+    NkbaLegAuditResult:
+      type: object
+      properties:
+        id: { type: string, enum: [sinkToCooktop, cooktopToFridge, fridgeToSink] }
+        labelEn: { type: string }
+        labelVi: { type: string }
+        lengthM: { type: number }
+        lengthFt: { type: number }
+        status: { type: string, enum: [pass, too-short, too-long] }
+        pass: { type: boolean }
+        deltaM: { type: number }
+
+    NkbaKitchenResult:
+      type: object
+      properties:
+        verdict: { type: string, enum: [ERGONOMIC PASS, VIOLATION] }
+        isPass: { type: boolean }
+        violationCount: { type: integer }
+        legs:
+          type: array
+          items: { $ref: '#/components/schemas/NkbaLegAuditResult' }
+        perimeterM: { type: number }
+        perimeterFt: { type: number }
+        perimeterPass: { type: boolean }
+        perimeterDeltaM: { type: number }
+        islandObstruction: { type: boolean }
+        islandEncroachmentCm: { type: integer }
+        obstructionPass: { type: boolean }
+        triangleGeometryValid: { type: boolean }
+        summaryEn: { type: string }
+        summaryVi: { type: string }
+
+    SabineMaterialContributionResult:
+      type: object
+      properties:
+        id: { type: string }
+        labelEn: { type: string }
+        labelVi: { type: string }
+        surfaceAreaM2: { type: number }
+        alphaCoeff: { type: number }
+        sabinsM2: { type: number }
+        sharePct: { type: number }
+
+    SabineAcousticsResult:
+      type: object
+      properties:
+        roomVolumeM3: { type: number }
+        totalAbsorptionSabins: { type: number }
+        rt60Seconds: { type: number }
+        targetMinSeconds: { type: number }
+        targetMaxSeconds: { type: number }
+        inTargetBand: { type: boolean }
+        verdict: { type: string, enum: [Over-Damped, Scandinavian Calm, Reverberant] }
+        deltaToTargetSeconds: { type: number }
+        contributions:
+          type: array
+          items: { $ref: '#/components/schemas/SabineMaterialContributionResult' }
+        recommendationEn: { type: string }
+        recommendationVi: { type: string }
+
+    DaylightErgonomicsResponse:
+      type: object
+      required: [daylight, kitchen, acoustics, overallStudioPass]
+      properties:
+        daylight: { $ref: '#/components/schemas/DaylightSolarResult' }
+        kitchen: { $ref: '#/components/schemas/NkbaKitchenResult' }
+        optimizedKitchen:
+          oneOf:
+            - $ref: '#/components/schemas/NkbaKitchenResult'
+            - type: 'null'
+        acoustics: { $ref: '#/components/schemas/SabineAcousticsResult' }
+        overallStudioPass: { type: boolean }
 
     BoqSurfaceSelectionRequest:
       type: object
