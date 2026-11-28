@@ -262,7 +262,7 @@ export interface Translations {
 export const TRANSLATIONS: Record<Language, Translations> = {
   en: {
     nav: {
-      planner: '2D Planner',
+      planner: '3D Penthouse',
       daylightLab: 'Daylight Lab',
       tradeoff: 'Cost & Carbon',
       materials: 'Materials',
@@ -272,27 +272,27 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       bomCountLabel: 'BOM',
     },
     hero: {
-      eyebrow: 'v3.0 STUDIO · COPENHAGEN × KYOTO × SAIGON',
+      eyebrow: 'v4.0 3D STUDIO · COPENHAGEN × KYOTO × SAIGON',
       titleLine1: 'Architecture of',
       titleLine2: 'Quiet Living',
       subtitle:
-        'Bespoke Scandinavian-Japanese furniture crafted in FSC solid timber and natural stonewashed linen. Compose your exact apartment layout on a millimeter-accurate 2D CAD floorplan with live walkway clearance and transparent itemized BOM.',
-      ctaPlanner: 'Open 2D Room Planner',
+        'Bespoke Scandinavian-Japanese furniture crafted in FSC solid timber and natural stonewashed linen. Scrub live solar shadows across our 3D sunlit penthouse, drag sculpted furniture with AABB collision & NKBA floor lasers, and sync straight to 2D CAD & turnkey BOM.',
+      ctaPlanner: 'Launch 3D Penthouse Studio',
       ctaMaterials: 'Material Swatch Studio',
-      metricGridLabel: 'Millimeter CAD Grid',
-      metricGridValue: '3.0 – 9.0m',
+      metricGridLabel: '3D Penthouse & CAD',
+      metricGridValue: '9.6 × 6.8m',
       metricWalkwayLabel: 'Ergonomic Clearance',
       metricWalkwayValue: '>= 60 cm',
       metricVocLabel: 'Natural Oil Finishes',
       metricVocValue: '0 g/L VOC',
       cardCaption: 'THAO DIEN PENTHOUSE — 39.96 m²',
-      cardSub: 'Smoked Walnut · Belgian Oat Linen · 78.3% Open Circulation',
+      cardSub: 'Copenhagen Oak · Ivory Bouclé · Live 3D Solar Shadows',
     },
     planner: {
-      eyebrow: 'INTERACTIVE 2D ARCHITECTURAL CAD STUDIO',
-      title: 'Millimeter Floorplan & Walkway Ergonomics',
+      eyebrow: 'v4.0 LIVE 3D PENTHOUSE & ARCHITECTURAL CAD STUDIO',
+      title: '3D Sunlit Penthouse Studio & Millimeter CAD',
       subtitle:
-        'Configure your exact room dimensions, click to place bespoke pieces, drag directly across the 50mm architectural grid, rotate 90°, and audit live collision & 60cm walkway clearance before commissioning.',
+        'Scrub real-time sunlight from 06:00 Dawn to 21:00 Hygge Night across herringbone oak floors, drag 3D furniture & limestone island with live AABB collision & NKBA lasers, or step inside First-Person Walkthrough POV — synced 1:1 with 2D CAD & BOQ.',
       presetsLabel: 'Architectural Presets',
       savedDesignsLabel: 'Saved Plans',
       saveCurrent: 'Save Plan',
@@ -400,7 +400,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       weeksUnit: 'weeks',
     },
     daylightLab: {
-      eyebrow: 'v3.0 ARCHITECTURAL BUILDING-SCIENCE & ERGONOMICS STUDIO',
+      eyebrow: 'v4.0 ARCHITECTURAL BUILDING-SCIENCE & ERGONOMICS STUDIO',
       title: 'Daylight Compass, NKBA Kitchen Ergonomics & Sabine Acoustics',
       subtitle:
         'Audit natural daylighting (BRE/EN 17037), Wienold glare probability (DGP), tropical vs. Nordic solar heat gain, NKBA kitchen work-triangle ergonomics, and Sabine RT60 reverberation time with full .NET 10 physics parity.',
@@ -538,7 +538,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
   },
   vi: {
     nav: {
-      planner: 'Mặt Bằng 2D',
+      planner: 'Penthouse 3D',
       daylightLab: 'Ánh Sáng Lab',
       tradeoff: 'Chi Phí & Carbon',
       materials: 'Vật Liệu',
@@ -548,27 +548,27 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       bomCountLabel: 'BOM',
     },
     hero: {
-      eyebrow: 'v3.0 STUDIO · COPENHAGEN × KYOTO × SÀI GÒN',
+      eyebrow: 'v4.0 3D STUDIO · COPENHAGEN × KYOTO × SÀI GÒN',
       titleLine1: 'Kiến Trúc Của',
       titleLine2: 'Không Gian Tĩnh Lặng',
       subtitle:
-        'Nội thất chế tác theo yêu cầu phong cách Bắc Âu – Nhật Bản từ gỗ nguyên khối chuẩn FSC và vải lanh Bỉ tự nhiên. Tự tay bố trí căn hộ trên bản vẽ mặt bằng 2D chuẩn milimét với kiểm tra lối đi 60cm và bảng dự toán BOM minh bạch.',
-      ctaPlanner: 'Mở Bản Vẽ Mặt Bằng 2D',
+        'Nội thất chế tác theo yêu cầu phong cách Bắc Âu – Nhật Bản từ gỗ nguyên khối chuẩn FSC và vải lanh tự nhiên. Trượt nắng 3D thời gian thực qua sàn sồi xương cá, kéo thả nội thất 3D kèm kiểm định AABB & laser bếp NKBA đồng bộ 1:1 với bản vẽ 2D CAD.',
+      ctaPlanner: 'Mở Studio Penthouse 3D',
       ctaMaterials: 'Bảng Mẫu Vật Liệu',
-      metricGridLabel: 'Lưới CAD Milimét',
-      metricGridValue: '3.0 – 9.0m',
+      metricGridLabel: 'Penthouse 3D & CAD',
+      metricGridValue: '9.6 × 6.8m',
       metricWalkwayLabel: 'Lối Đi Chuẩn Công Thái',
       metricWalkwayValue: '>= 60 cm',
       metricVocLabel: 'Dầu Lau Tự Nhiên',
       metricVocValue: '0 g/L VOC',
       cardCaption: 'PENTHOUSE THẢO ĐIỀN — 39.96 m²',
-      cardSub: 'Gỗ Óc Chó Hun Khói · Vải Lanh Yến Mạch · 78.3% Không Gian Thoáng',
+      cardSub: 'Gỗ Sồi Copenhagen · Vải Bouclé Ngà · Nắng Bóng Đổ 3D',
     },
     planner: {
-      eyebrow: 'PHÒNG THIẾT KẾ MẶT BẰNG 2D CAD TƯƠNG TÁC',
-      title: 'Bản Vẽ Milimét & Kiểm Định Lối Đi Thông Thoáng',
+      eyebrow: 'v4.0 STUDIO PENTHOUSE 3D TRỰC TIẾP & MẶT BẰNG 2D CAD',
+      title: 'Studio Penthouse 3D Ánh Nắng Thực & Bản Vẽ CAD',
       subtitle:
-        'Tùy chỉnh chính xác kích thước phòng, chạm để đặt 10 mẫu nội thất chế tác, kéo thả mượt trên lưới 50mm, xoay 90° và tự động cảnh báo va chạm cũng như khoảng hở lối đi dưới 60cm theo thời gian thực.',
+        'Trượt ánh nắng thực từ 06:00 Bình Minh đến 21:00 Đêm Hygge ấm áp, kéo trực tiếp đồ nội thất 3D & đảo bếp đá Travertine kèm cảnh báo va chạm AABB, tia laser NKBA và góc nhìn dạo bước First-Person POV.',
       presetsLabel: 'Bố Cục Mẫu Kiến Trúc',
       savedDesignsLabel: 'Bản Vẽ Đã Lưu',
       saveCurrent: 'Lưu Bản Vẽ',
@@ -676,7 +676,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       weeksUnit: 'tuần',
     },
     daylightLab: {
-      eyebrow: 'v3.0 PHÒNG KHOA HỌC KIẾN TRÚC & CÔNG THÁI HỌC KHÔNG GIAN',
+      eyebrow: 'v4.0 PHÒNG KHOA HỌC KIẾN TRÚC & CÔNG THÁI HỌC KHÔNG GIAN',
       title: 'La Bàn Ánh Sáng, Tam Giác Bếp NKBA & Tiêu Âm Sabine RT60',
       subtitle:
         'Kiểm định hệ số chiếu sáng tự nhiên (BRE/EN 17037), xác suất chói lóa Wienold (DGP), tải nhiệt bức xạ Sài Gòn vs. Copenhagen, chuẩn công thái bếp NKBA và thời gian vang âm Sabine RT60 đồng nhất với API .NET 10.',

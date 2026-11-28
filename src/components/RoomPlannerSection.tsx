@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { FURNITURE_CATALOG, getFurnitureById, type FurnitureId } from '../engines/catalog';
 import {
   getFabricFinish,
@@ -35,12 +35,18 @@ import {
   CheckIcon,
   ChevronDirectionIcon,
   CopyIcon,
+  Cube3DIcon,
   DownloadIcon,
+  GridIcon,
   PlusIcon,
   RotateCwIcon,
   SaveIcon,
   TrashIcon,
 } from './Icons';
+
+const Penthouse3DStage = lazy(() =>
+  import('./Penthouse3DStage').then((m) => ({ default: m.Penthouse3DStage }))
+);
 
 export interface SavedRoomDesign {
   id: string;
@@ -66,6 +72,7 @@ interface RoomPlannerSectionProps {
   onLoadPreset: (preset: ArchitecturalPreset) => void;
   onPlaceFurniture: (catalogId: FurnitureId) => void;
   woodId: WoodFinishId;
+  onSelectWood: (woodId: WoodFinishId) => void;
   fabricId: FabricFinishId;
   metrics: RoomMetrics;
   savedDesigns: SavedRoomDesign[];
@@ -95,6 +102,7 @@ export function RoomPlannerSection({
   onLoadPreset,
   onPlaceFurniture,
   woodId,
+  onSelectWood,
   fabricId,
   metrics,
   savedDesigns,
@@ -104,6 +112,7 @@ export function RoomPlannerSection({
   onSyncRoomToBom,
 }: RoomPlannerSectionProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [studioView, setStudioView] = useState<'3d' | '2d'>('3d');
   const [dragState, setDragState] = useState<{
     instanceId: string;
     offsetXM: number;
@@ -475,9 +484,88 @@ export function RoomPlannerSection({
           </div>
         )}
 
-        {/* Main 3-Column Architectural CAD Workbench */}
-        <div className="mt-6 grid grid-cols-1 gap-5 xl:grid-cols-[276px_minmax(0,1fr)_304px]">
-          {/* LEFT RAIL: Room Envelope + 10-Piece Furniture Palette */}
+        {/* Primary Studio Stage Switcher: [3D PENTHOUSE STUDIO | 2D ARCHITECTURAL CAD] */}
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div
+            className="inline-flex w-full rounded-full border p-1 sm:w-auto"
+            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            role="tablist"
+            aria-label="Primary Architectural Studio Stage View"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioView === '3d'}
+              data-studio-view="3d"
+              onClick={() => setStudioView('3d')}
+              className="font-mono-tech inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[10px] font-semibold tracking-[0.09em] uppercase transition-all sm:flex-initial sm:gap-2 sm:px-4 sm:text-[11px] sm:tracking-[0.11em]"
+              style={
+                studioView === '3d'
+                  ? {
+                      backgroundColor: 'var(--btn-primary-bg)',
+                      color: 'var(--btn-primary-ink)',
+                    }
+                  : {
+                      color: 'var(--ink-muted)',
+                    }
+              }
+            >
+              <Cube3DIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className="sm:hidden">{lang === 'vi' ? '3D Penthouse' : '3D Studio'}</span>
+              <span className="hidden sm:inline">{lang === 'vi' ? '3D Penthouse Studio' : '3D Penthouse Studio'}</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioView === '2d'}
+              data-studio-view="2d"
+              onClick={() => setStudioView('2d')}
+              className="font-mono-tech inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[10px] font-semibold tracking-[0.09em] uppercase transition-all sm:flex-initial sm:gap-2 sm:px-4 sm:text-[11px] sm:tracking-[0.11em]"
+              style={
+                studioView === '2d'
+                  ? {
+                      backgroundColor: 'var(--btn-primary-bg)',
+                      color: 'var(--btn-primary-ink)',
+                    }
+                  : {
+                      color: 'var(--ink-muted)',
+                    }
+              }
+            >
+              <GridIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className="sm:hidden">{lang === 'vi' ? '2D CAD' : '2D CAD'}</span>
+              <span className="hidden sm:inline">{lang === 'vi' ? 'Mặt Bằng 2D CAD' : '2D Architectural CAD'}</span>
+            </button>
+          </div>
+
+          <div className="font-mono-tech flex flex-wrap items-center gap-2 text-[10px] tracking-[0.12em] uppercase text-[var(--ink-faint)]">
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--sage)' }} />
+              {lang === 'vi' ? 'ĐỒNG BỘ TRỰC TIẾP 3D ↔ 2D ↔ BOQ' : 'LIVE SYNC 3D ↔ 2D CAD ↔ BOQ'}
+            </span>
+            <span
+              className="inline-flex items-center rounded-full border px-2.5 py-1 text-[var(--ink-muted)]"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              {metrics.areaM2.toFixed(1)} m² · {metrics.circulationRatioPct.toFixed(0)}% FLOW
+            </span>
+          </div>
+        </div>
+
+        {/* Main Architectural Studio Workbench (Wide Cinematic 2-Col in 3D, Precision 3-Col in 2D CAD) */}
+        <div
+          className={`mt-4 grid grid-cols-1 gap-5 ${
+            studioView === '3d'
+              ? 'xl:grid-cols-[minmax(0,1fr)_324px]'
+              : 'xl:grid-cols-[276px_minmax(0,1fr)_304px]'
+          }`}
+        >
+          {/* LEFT RAIL (Shown in 2D Architectural CAD mode): Room Envelope + 10-Piece Furniture Palette */}
+          {studioView === '2d' && (
           <div className="flex flex-col gap-4">
             {/* Room Dimensions Sliders */}
             <div
@@ -629,9 +717,40 @@ export function RoomPlannerSection({
               </div>
             </div>
           </div>
+          )}
 
-          {/* CENTER STAGE: Millimeter-Grid 2D SVG Floorplan Canvas */}
+          {/* CENTER STAGE: 3D Sunlit Penthouse Studio (default) OR 2D Millimeter CAD Floorplan */}
           <div className="flex flex-col gap-3">
+            {studioView === '3d' ? (
+              <Suspense
+                fallback={
+                  <div
+                    className="flex h-[520px] items-center justify-center rounded-2xl border"
+                    style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                    aria-busy="true"
+                  >
+                    <span className="font-mono-tech text-[11px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
+                      {lang === 'vi'
+                        ? 'Đang khởi tạo 3D Penthouse Studio...'
+                        : 'Initializing 3D Sunlit Penthouse Studio...'}
+                    </span>
+                  </div>
+                }
+              >
+                <Penthouse3DStage
+                  lang={lang}
+                  room={room}
+                  items={items}
+                  onChangeItems={onChangeItems}
+                  selectedId={selectedId}
+                  onSelectId={onSelectId}
+                  woodId={woodId}
+                  onSelectWood={onSelectWood}
+                  fabricId={fabricId}
+                  metrics={metrics}
+                />
+              </Suspense>
+            ) : (
             <div
               className="relative overflow-hidden rounded-2xl border p-3 sm:p-4"
               style={{
@@ -1032,8 +1151,9 @@ export function RoomPlannerSection({
                 </svg>
               </div>
             </div>
+            )}
 
-            {/* Selected Furniture Precision Control Bar */}
+            {/* Selected Furniture Precision Control Bar (Synced live with both 3D & 2D CAD!) */}
             <div
               className="rounded-2xl border p-4"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
@@ -1131,6 +1251,39 @@ export function RoomPlannerSection({
                 <p className="text-xs text-[var(--ink-muted)]">{t.planner.noSelectionHint}</p>
               )}
             </div>
+
+            {/* Compact 3D Mode Quick-Place Furniture Strip */}
+            {studioView === '3d' && (
+              <div
+                className="rounded-2xl border p-3.5"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+              >
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <span className="font-mono-tech text-[10px] font-semibold tracking-[0.16em] uppercase text-[var(--ink-faint)]">
+                    {lang === 'vi'
+                      ? 'Đặt Nhanh Nội Thất Lên Sàn 3D'
+                      : 'Quick-Place Bespoke Pieces onto 3D Floor'}
+                  </span>
+                  <span className="font-mono-tech text-[10px] text-[var(--ink-faint)]">
+                    {items.length} {t.planner.itemsPlaced}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {FURNITURE_CATALOG.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onPlaceFurniture(item.id)}
+                      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)]"
+                      style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                    >
+                      <PlusIcon className="h-3 w-3 text-[var(--walnut)]" />
+                      <span>{lang === 'vi' ? item.shortLabelVi : item.shortLabelEn}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* RIGHT RAIL: Spatial Clearance Audit + Live Floorplan BOM */}

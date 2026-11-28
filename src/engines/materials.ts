@@ -142,8 +142,8 @@ export const FABRIC_FINISHES: readonly FabricFinish[] = [
   },
 ] as const;
 
-export const DEFAULT_WOOD_ID: WoodFinishId = 'smoked-walnut';
-export const DEFAULT_FABRIC_ID: FabricFinishId = 'belgian-oat-linen';
+export const DEFAULT_WOOD_ID: WoodFinishId = 'danish-white-oak';
+export const DEFAULT_FABRIC_ID: FabricFinishId = 'ivory-boucle';
 
 export function getWoodFinish(id: WoodFinishId): WoodFinish {
   return WOOD_FINISHES.find((w) => w.id === id) ?? WOOD_FINISHES[0]!;

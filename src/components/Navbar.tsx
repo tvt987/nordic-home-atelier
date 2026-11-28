@@ -57,7 +57,7 @@ export function Navbar({
                 className="font-mono-tech hidden rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--walnut)] sm:inline-block"
                 style={{ backgroundColor: 'var(--walnut-soft)', borderColor: 'var(--walnut)' }}
               >
-                v3.0
+                v4.0
               </span>
             </div>
             <span className="font-mono-tech hidden text-[10px] tracking-[0.2em] uppercase text-[var(--ink-faint)] sm:block">

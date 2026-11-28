@@ -381,7 +381,7 @@ export function App() {
           metrics={metrics}
         />
 
-        <Suspense fallback={<SectionSuspenseFallback label="2D CAD Room Planner" />}>
+        <Suspense fallback={<SectionSuspenseFallback label="3D Penthouse Studio & 2D CAD" />}>
           <RoomPlannerSection
             t={t}
             lang={lang}
@@ -396,6 +396,7 @@ export function App() {
             onLoadPreset={handleLoadPreset}
             onPlaceFurniture={handlePlaceFurniture}
             woodId={woodId}
+            onSelectWood={setWoodId}
             fabricId={fabricId}
             metrics={metrics}
             savedDesigns={savedDesigns}

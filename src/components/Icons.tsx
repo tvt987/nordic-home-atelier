@@ -260,3 +260,12 @@ export function SparkOptimizeIcon({ className = 'w-4 h-4' }: IconProps) {
     </svg>
   );
 }
+
+export function Cube3DIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className={className} aria-hidden="true">
+      <path d="M12 3 20 7.5v9L12 21l-8-4.5v-9L12 3Z" strokeLinejoin="round" />
+      <path d="M12 12 20 7.5M12 12v9M12 12 4 7.5" strokeLinejoin="round" />
+    </svg>
+  );
+}

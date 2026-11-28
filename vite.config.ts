@@ -17,6 +17,9 @@ export default defineConfig({
           ) {
             return 'react';
           }
+          if (normalized.includes('/node_modules/three/')) {
+            return 'three';
+          }
           if (normalized.includes('/node_modules/qrcode/')) {
             return 'qrcode';
           }
