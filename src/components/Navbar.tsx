@@ -13,6 +13,8 @@ interface NavbarProps {
   onToggleTheme: () => void;
   bomUnits: number;
   onPrintProposal: () => void;
+  onToggleShortcutsHelp?: () => void;
+  shortcutsOpen?: boolean;
 }
 
 export function Navbar({
@@ -25,6 +27,8 @@ export function Navbar({
   onToggleTheme,
   bomUnits,
   onPrintProposal,
+  onToggleShortcutsHelp,
+  shortcutsOpen,
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -79,6 +83,30 @@ export function Navbar({
         </nav>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {onToggleShortcutsHelp && (
+            <button
+              type="button"
+              data-testid="shortcut-legend-toggle-btn"
+              onClick={onToggleShortcutsHelp}
+              aria-label="Keyboard shortcuts (?)"
+              title={lang === 'vi' ? 'Phím tắt Studio (?)' : 'Studio Shortcuts (?)'}
+              className="font-mono-tech hidden h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-bold transition-colors sm:flex cursor-pointer"
+              style={
+                shortcutsOpen
+                  ? {
+                      backgroundColor: 'var(--btn-primary-bg)',
+                      color: 'var(--btn-primary-ink)',
+                      borderColor: 'var(--btn-primary-bg)',
+                    }
+                  : {
+                      color: 'var(--ink-muted)',
+                    }
+              }
+            >
+              ?
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleLang}

@@ -372,6 +372,7 @@ export function MaterialRenovationSection({
                 alt="Completed Nordic Atelier Japandi Apartment Renovation"
                 width={1600}
                 height={900}
+                decoding="async"
                 draggable={false}
                 className="pointer-events-none h-full w-full object-cover"
               />
@@ -386,6 +387,7 @@ export function MaterialRenovationSection({
                   alt="Raw Unfinished Concrete Apartment Shell Before Renovation"
                   width={1600}
                   height={900}
+                  decoding="async"
                   draggable={false}
                   className="h-full w-full object-cover"
                 />

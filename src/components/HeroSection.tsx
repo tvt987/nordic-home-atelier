@@ -102,6 +102,7 @@ export function HeroSection({ t, lang, woodId, fabricId, metrics }: HeroSectionP
                   alt="Nordic Atelier Scandinavian-Japanese Living Room Showcase"
                   width={1600}
                   height={900}
+                  decoding="async"
                   className="h-full w-full object-cover"
                 />
                 {/* Subtle bottom architectural vignette on desktop */}

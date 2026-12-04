@@ -31,6 +31,7 @@ import {
   type PlacedFurniture,
   type RoomDimensions,
 } from './engines/roomPlanner';
+import { SECTION_ANCHORS, resolveNordicShortcut } from './engines/studioMotion';
 import { TRANSLATIONS, type Language } from './i18n/translations';
 import type { ClientProposalInfo } from './components/BomCheckoutSection';
 import { Footer } from './components/Footer';
@@ -186,6 +187,9 @@ export function App() {
     )
   );
   const [paymentMode, setPaymentMode] = useState<'deposit' | 'full'>('deposit');
+  const [stagePaused, setStagePaused] = useState<boolean>(false);
+  const [cameraResetSignal, setCameraResetSignal] = useState<number>(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [proposalCode] = useState<string>('NA-2026-09');
   const [clientInfo, setClientInfo] = useState<ClientProposalInfo>({
     clientName: 'Nguyen Minh Khang',
@@ -358,6 +362,50 @@ export function App() {
     window.print();
   };
 
+  // Wave 9 VIP Pro Studio Keyboard Shortcuts (1-6 sections, Space play/pause, R/Shift+R reset camera, L EN/VI, ? legend)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = resolveNordicShortcut(e, Boolean(selectedId));
+      if (!action) return;
+
+      switch (action.type) {
+        case 'jump_section': {
+          const anchor = SECTION_ANCHORS[action.index];
+          if (anchor) {
+            e.preventDefault();
+            const targetEl = document.getElementById(anchor);
+            const reduced =
+              typeof window !== 'undefined' &&
+              window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            targetEl?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+          }
+          break;
+        }
+        case 'toggle_play_pause':
+          e.preventDefault();
+          setStagePaused((p) => !p);
+          break;
+        case 'reset_camera':
+          e.preventDefault();
+          setCameraResetSignal((n) => n + 1);
+          break;
+        case 'toggle_locale':
+          e.preventDefault();
+          setLang((prev) => (prev === 'en' ? 'vi' : 'en'));
+          break;
+        case 'toggle_help':
+          e.preventDefault();
+          setShortcutsOpen((v) => !v);
+          break;
+        case 'close_overlays':
+          setShortcutsOpen(false);
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedId]);
+
   return (
     <div className="min-h-screen">
       <Navbar
@@ -370,6 +418,8 @@ export function App() {
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         bomUnits={bomSummary.totalUnits}
         onPrintProposal={handlePrintProposal}
+        onToggleShortcutsHelp={() => setShortcutsOpen((v) => !v)}
+        shortcutsOpen={shortcutsOpen}
       />
 
       <main>
@@ -404,13 +454,19 @@ export function App() {
             onLoadSavedDesign={handleLoadSavedDesign}
             onDeleteSavedDesign={handleDeleteSavedDesign}
             onSyncRoomToBom={handleSyncRoomToBom}
+            stagePaused={stagePaused}
+            onToggleStagePause={() => setStagePaused((p) => !p)}
+            cameraResetSignal={cameraResetSignal}
           />
         </Suspense>
 
+        <div className="studio-cv-auto">
         <Suspense fallback={<SectionSuspenseFallback label="Daylight, NKBA & Sabine Acoustics Studio" />}>
           <DaylightErgonomicsLab t={t} lang={lang} activeRoom={room} />
         </Suspense>
+        </div>
 
+        <div className="studio-cv-auto">
         <Suspense fallback={<SectionSuspenseFallback label="Cost & Carbon Tradeoff Lab" />}>
           <MaterialTradeoffLab
             t={t}
@@ -426,7 +482,9 @@ export function App() {
             onToggleIncludeInBoq={() => setIncludeSurfacesInBom((prev) => !prev)}
           />
         </Suspense>
+        </div>
 
+        <div className="studio-cv-auto">
         <Suspense fallback={<SectionSuspenseFallback label="Material Swatch & Renovation Studio" />}>
           <MaterialRenovationSection
             t={t}
@@ -438,7 +496,9 @@ export function App() {
             onSelectFabric={setFabricId}
           />
         </Suspense>
+        </div>
 
+        <div className="studio-cv-auto">
         <Suspense fallback={<SectionSuspenseFallback label="Bespoke Furniture Collection" />}>
           <CollectionSection
             t={t}
@@ -450,7 +510,9 @@ export function App() {
             onAddToBom={handleAddToBom}
           />
         </Suspense>
+        </div>
 
+        <div className="studio-cv-auto">
         <Suspense fallback={<SectionSuspenseFallback label="Turnkey BOQ & VietQR Settlement" />}>
           <BomCheckoutSection
             t={t}
@@ -471,9 +533,65 @@ export function App() {
             onChangePaymentMode={setPaymentMode}
           />
         </Suspense>
+        </div>
       </main>
 
       <Footer t={t} />
+
+      {shortcutsOpen && (
+        <aside
+          role="dialog"
+          aria-label={lang === 'vi' ? 'Phím tắt Nordic Atelier' : 'Nordic Atelier Studio Shortcuts'}
+          data-testid="studio-shortcut-legend"
+          className="no-print fixed bottom-4 right-4 z-50 w-[308px] max-w-[calc(100vw-2rem)] rounded-2xl border p-4 shadow-2xl backdrop-blur-md"
+          style={{
+            backgroundColor: 'var(--surface)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--ink)',
+          }}
+        >
+          <div
+            className="mb-2.5 flex items-center justify-between gap-2 border-b pb-2"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <span className="font-mono-tech text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--walnut)]">
+              {lang === 'vi' ? 'Phím tắt Studio' : 'Studio Shortcuts'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(false)}
+              aria-label="Close shortcuts legend"
+              className="font-mono-tech rounded px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+            >
+              ESC
+            </button>
+          </div>
+          <div className="space-y-1.5 text-xs">
+            {[
+              ['1 - 6', lang === 'vi' ? 'Cuộn nhanh tới từng phân khu' : 'Jump to Studio Sections'],
+              ['Space', lang === 'vi' ? 'Tạm dừng / Chạy 3D Penthouse' : 'Pause / Resume 3D Stage'],
+              ['R / Shift+R', lang === 'vi' ? 'Xoay nội thất / Đặt lại camera 3D' : 'Rotate Item / Reset 3D Camera'],
+              ['WASD', lang === 'vi' ? 'Di chuyển góc nhìn POV 3D' : 'Walkthrough POV Movement'],
+              ['L', lang === 'vi' ? 'Đổi ngôn ngữ EN / VI' : 'Toggle EN / VI Language'],
+              ['?', lang === 'vi' ? 'Hiện / Ẩn bảng phím tắt' : 'Toggle Shortcut Legend'],
+            ].map(([k, desc]) => (
+              <div key={k} className="flex items-center justify-between gap-2">
+                <span className="text-[var(--ink-muted)]">{desc}</span>
+                <kbd
+                  className="font-mono-tech shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--surface-elevated)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--walnut)',
+                  }}
+                >
+                  {k}
+                </kbd>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
 
       <Suspense fallback={null}>
         <PrintableProposal

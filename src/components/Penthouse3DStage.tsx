@@ -27,6 +27,12 @@ import {
   type WalkthroughWaypoint,
 } from '../engines/penthouse3DEngine';
 import {
+  computeDampFactor,
+  createFpsTelemetryTracker,
+  formatFpsTelemetry,
+  shouldRunRafLoop,
+} from '../engines/studioMotion';
+import {
   getEffectiveSize,
   getItemBoundingBox,
   type PlacedFurniture,
@@ -64,6 +70,9 @@ export interface Penthouse3DStageProps {
   onSelectWood: (woodId: WoodFinishId) => void;
   fabricId: FabricFinishId;
   metrics: RoomMetrics;
+  isPaused?: boolean;
+  onTogglePause?: () => void;
+  resetSignal?: number;
 }
 
 interface BuiltInstanceEntry {
@@ -249,9 +258,22 @@ export function Penthouse3DStage({
   onSelectWood,
   fabricId,
   metrics,
+  isPaused: externalPaused,
+  onTogglePause,
+  resetSignal = 0,
 }: Penthouse3DStageProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const fpsPillRef = useRef<HTMLSpanElement | null>(null);
+  const syncLoopRef = useRef<(() => void) | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const [internalPaused, setInternalPaused] = useState(false);
+  const isPaused = externalPaused ?? internalPaused;
+  const handleTogglePause = () => {
+    if (onTogglePause) onTogglePause();
+    else setInternalPaused((p) => !p);
+  };
+  const pausedRef = useRef(isPaused);
+  pausedRef.current = isPaused;
 
   // Interactive Stage State
   const [solarHour, setSolarHour] = useState<number>(DEFAULT_SOLAR_HOUR);
@@ -861,21 +883,39 @@ export function Penthouse3DStage({
     });
     resizeObserver.observe(container);
 
-    // 60fps Animation Loop
+    // 60fps / 120Hz Animation Loop with Visibility + IntersectionObserver + Reduced Motion
     let rafId = 0;
-    const clock = new THREE.Clock();
+    let lastMs = 0;
+    let elapsed = 0;
+    let isDocHidden = typeof document !== 'undefined' ? document.hidden : false;
+    let isStageVisible = true;
+    const reducedMotionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = reducedMotionQuery?.matches ?? false;
+    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+      reducedMotion = ev.matches;
+    };
+    reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
+    const fpsTracker = createFpsTelemetryTracker(500);
+    const setFpsPill = (text: string) => {
+      if (fpsPillRef.current && fpsPillRef.current.textContent !== text) {
+        fpsPillRef.current.textContent = text;
+      }
+    };
 
-    const animate = () => {
-      rafId = window.requestAnimationFrame(animate);
+    const renderSingleFrame = (nowMs: number, advanceClock: boolean) => {
       const ctx = sceneCtxRef.current;
       if (!ctx) return;
 
-      const dt = Math.min(0.05, clock.getDelta());
-      const elapsed = clock.elapsedTime;
-      const damp = 1 - Math.exp(-8.5 * dt);
+      const dt = !advanceClock || lastMs === 0 ? 0 : Math.min((nowMs - lastMs) / 1000, 0.05);
+      lastMs = nowMs;
+      elapsed += reducedMotion ? dt * 0.25 : dt;
+      const damp = computeDampFactor(8.5, Math.max(dt, 1 / 120));
       const rigNow = camRigRef.current;
 
-      // 1. Smooth camera interpolation
+      // 1. Smooth frame-rate-independent camera interpolation
       camera.fov = THREE.MathUtils.lerp(camera.fov, rigNow.desiredFov, damp);
       camera.updateProjectionMatrix();
 
@@ -894,8 +934,10 @@ export function Penthouse3DStage({
           rigNow.fpPitchDeg
         );
         camera.lookAt(look.x, look.y, look.z);
-        // Subtle gentle pulse on walkthrough floor waypoint rings
-        ctx.waypointRefs.ringMat.opacity = 0.52 + 0.22 * Math.sin(elapsed * 2.8);
+        // Subtle gentle pulse on walkthrough floor waypoint rings (calmed under reduced motion)
+        ctx.waypointRefs.ringMat.opacity = reducedMotion
+          ? 0.62
+          : 0.52 + 0.22 * Math.sin(elapsed * 2.8);
       } else {
         rigNow.orbitTarget.lerp(rigNow.desiredOrbitTarget, damp);
         rigNow.orbitTheta = THREE.MathUtils.lerp(rigNow.orbitTheta, rigNow.desiredOrbitTheta, damp);
@@ -911,9 +953,13 @@ export function Penthouse3DStage({
         camera.lookAt(rigNow.orbitTarget);
       }
 
-      // 2. Live Solar Lighting & 2700K Hygge Lamp Automation
+      // 2. Live Solar Lighting & 2700K Hygge Lamp Automation (zero per-frame Color allocation)
       const s = solarRef.current;
-      ctx.scene.background = new THREE.Color(s.sceneBgHex);
+      if (ctx.scene.background instanceof THREE.Color) {
+        ctx.scene.background.set(s.sceneBgHex);
+      } else {
+        ctx.scene.background = new THREE.Color(s.sceneBgHex);
+      }
       ctx.renderer.toneMappingExposure = s.exposure;
 
       ctx.sunLight.position.set(s.sunPosition.x, s.sunPosition.y, s.sunPosition.z);
@@ -1042,12 +1088,72 @@ export function Penthouse3DStage({
       }
 
       renderer.render(scene, camera);
+
+      if (advanceClock) {
+        const sample = fpsTracker.sample(nowMs);
+        if (sample) {
+          setFpsPill(sample.label);
+        }
+      }
     };
 
-    animate();
+    const animate = (nowMs: number) => {
+      if (!shouldRunRafLoop(isDocHidden, isStageVisible, pausedRef.current)) {
+        rafId = 0;
+        return;
+      }
+      renderSingleFrame(nowMs, true);
+      rafId = window.requestAnimationFrame(animate);
+    };
+
+    const syncLoopState = () => {
+      if (shouldRunRafLoop(isDocHidden, isStageVisible, pausedRef.current)) {
+        if (!rafId) {
+          lastMs = 0;
+          fpsTracker.reset();
+          rafId = window.requestAnimationFrame(animate);
+        }
+      } else {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        lastMs = 0;
+        fpsTracker.reset();
+        renderSingleFrame(performance.now(), false);
+        setFpsPill(formatFpsTelemetry(0, 0, true));
+      }
+    };
+
+    syncLoopRef.current = syncLoopState;
+
+    const onVisibilityChange = () => {
+      isDocHidden = document.hidden;
+      syncLoopState();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const intersectionObserver =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              isStageVisible = entries[0]?.isIntersecting ?? true;
+              syncLoopState();
+            },
+            { threshold: 0.05 }
+          )
+        : null;
+    intersectionObserver?.observe(container);
+
+    renderSingleFrame(performance.now(), false);
+    syncLoopState();
 
     return () => {
+      syncLoopRef.current = null;
       window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      intersectionObserver?.disconnect();
+      reducedMotionQuery?.removeEventListener?.('change', onReducedMotionChange);
       resizeObserver.disconnect();
       window.removeEventListener('keydown', handleKeyDown);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
@@ -1221,6 +1327,29 @@ export function Penthouse3DStage({
     ctx.islandRefs.group.position.set(islWorld.x, 0, islWorld.z);
   }, [island, envelope]);
 
+  useEffect(() => {
+    syncLoopRef.current?.();
+  }, [isPaused]);
+
+  useEffect(() => {
+    if (resetSignal > 0) {
+      setCameraMode('isometric');
+      const pose = getCameraPresetPose('isometric', envelopeRef.current);
+      const rigNow = camRigRef.current;
+      const target = new THREE.Vector3(...pose.target);
+      const pos = new THREE.Vector3(...pose.position);
+      const offset = pos.clone().sub(target);
+      const radius = offset.length();
+      rigNow.desiredOrbitTarget.copy(target);
+      rigNow.desiredOrbitRadius = radius;
+      rigNow.desiredOrbitPhi = Math.acos(
+        THREE.MathUtils.clamp(offset.y / Math.max(0.01, radius), -0.99, 0.99)
+      );
+      rigNow.desiredOrbitTheta = Math.atan2(offset.x, offset.z);
+      rigNow.desiredFov = pose.fov;
+    }
+  }, [resetSignal]);
+
   const handleResetIsland = () => {
     setIsland(getDefaultKitchenIsland(envelope));
     setIslandSelected(false);
@@ -1306,8 +1435,48 @@ export function Penthouse3DStage({
             })}
           </div>
 
-          {/* Right: Live Solar Telemetry & NKBA Laser Toggle */}
+          {/* Right: Live Solar Telemetry, FPS Pill & NKBA Laser Toggle */}
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <div
+              data-testid="penthouse-fps-pill"
+              aria-live="off"
+              className="font-mono-tech hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold tabular-nums backdrop-blur-md"
+              style={{
+                backgroundColor: isNightMood
+                  ? 'rgba(13, 19, 32, 0.82)'
+                  : 'rgba(255, 253, 249, 0.86)',
+                borderColor: isNightMood ? 'rgba(255,255,255,0.16)' : 'rgba(140,106,74,0.22)',
+                color: isNightMood ? '#9de2be' : 'var(--sage)',
+              }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{
+                  backgroundColor: isPaused ? '#d9822b' : '#2e9b63',
+                }}
+              />
+              <span ref={fpsPillRef}>60 FPS · 16.7ms</span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="penthouse-play-pause-btn"
+              onClick={handleTogglePause}
+              title={isPaused ? 'Resume 3D Render (Space)' : 'Pause 3D Render (Space)'}
+              className="font-mono-tech inline-flex items-center rounded-full border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider backdrop-blur-md transition-all cursor-pointer"
+              style={{
+                backgroundColor: isPaused
+                  ? 'rgba(202, 122, 34, 0.9)'
+                  : isNightMood
+                    ? 'rgba(13, 19, 32, 0.78)'
+                    : 'rgba(255, 253, 249, 0.86)',
+                borderColor: isPaused ? 'transparent' : 'var(--border-strong)',
+                color: isPaused ? '#fffdf9' : isNightMood ? '#e4ddd2' : 'var(--ink-muted)',
+              }}
+            >
+              {isPaused ? (lang === 'vi' ? 'Chạy' : 'Play') : (lang === 'vi' ? 'Dừng' : 'Pause')}
+            </button>
+
             <div
               className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium backdrop-blur-md"
               style={{

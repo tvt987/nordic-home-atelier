@@ -80,6 +80,9 @@ interface RoomPlannerSectionProps {
   onLoadSavedDesign: (design: SavedRoomDesign) => void;
   onDeleteSavedDesign: (id: string) => void;
   onSyncRoomToBom: () => void;
+  stagePaused?: boolean;
+  onToggleStagePause?: () => void;
+  cameraResetSignal?: number;
 }
 
 const SCALE = 100; // 100 SVG units = 1.0 meter
@@ -110,6 +113,9 @@ export function RoomPlannerSection({
   onLoadSavedDesign,
   onDeleteSavedDesign,
   onSyncRoomToBom,
+  stagePaused,
+  onToggleStagePause,
+  cameraResetSignal,
 }: RoomPlannerSectionProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [studioView, setStudioView] = useState<'3d' | '2d'>('3d');
@@ -748,6 +754,9 @@ export function RoomPlannerSection({
                   onSelectWood={onSelectWood}
                   fabricId={fabricId}
                   metrics={metrics}
+                  isPaused={stagePaused}
+                  onTogglePause={onToggleStagePause}
+                  resetSignal={cameraResetSignal}
                 />
               </Suspense>
             ) : (
