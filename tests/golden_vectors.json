@@ -1,0 +1,174 @@
+{
+  "schema": "nordic-atelier.golden-vectors.v5",
+  "description": "Shared cross-language mathematical ground-truth invariants verified by BOTH Frontend Vitest and Backend .NET 10 xUnit.",
+  "currencyFx": {
+    "vndPerUsd": 25400,
+    "vndPerEur": 27600,
+    "vndPerDkk": 3700,
+    "cases": [
+      {
+        "id": "fx-100m-vnd",
+        "amountVnd": 100000000,
+        "expectedUsd": 3937,
+        "expectedEur": 3623,
+        "expectedDkk": 27027
+      },
+      {
+        "id": "fx-460m-vnd",
+        "amountVnd": 460100000,
+        "expectedUsd": 18114,
+        "expectedEur": 16670,
+        "expectedDkk": 124351
+      }
+    ]
+  },
+  "boqTurnkeyCases": [
+    {
+      "id": "boq-copenhagen-minimal-40m2",
+      "roomAreaM2": 40.0,
+      "furnitureItems": [
+        {
+          "catalogId": "lounge-armchair",
+          "woodFinishId": "danish-white-oak",
+          "fabricFinishId": "belgian-oat-linen",
+          "quantity": 2
+        },
+        {
+          "catalogId": "solid-oak-dining-table",
+          "woodFinishId": "smoked-walnut",
+          "fabricFinishId": "belgian-oat-linen",
+          "quantity": 1
+        }
+      ],
+      "surfaces": {
+        "flooring": "atelier",
+        "millwork": "atelier",
+        "countertop": "atelier",
+        "acousticWall": "essential"
+      },
+      "expected": {
+        "totalFurnitureUnits": 3,
+        "furnitureSubtotalVnd": 97300000,
+        "surfacesSubtotalVnd": 304600000,
+        "combinedSubtotalVnd": 401900000,
+        "installationFeeVnd": 24100000,
+        "vatVnd": 34100000,
+        "grandTotalVnd": 460100000,
+        "grandTotalUsd": 18114,
+        "grandTotalEur": 16670,
+        "grandTotalDkk": 124351,
+        "depositVnd": 138000000,
+        "surfaceCarbonKgCo2e": 1277.9,
+        "criticalPathWeeks": 6
+      }
+    },
+    {
+      "id": "boq-stockholm-monochrome-36m2",
+      "roomAreaM2": 36.0,
+      "furnitureItems": [
+        {
+          "catalogId": "l-shaped-linen-sofa",
+          "woodFinishId": "smoked-walnut",
+          "fabricFinishId": "cognac-saddle-leather",
+          "quantity": 1
+        },
+        {
+          "catalogId": "marble-coffee-table",
+          "woodFinishId": "smoked-walnut",
+          "fabricFinishId": "cognac-saddle-leather",
+          "quantity": 1
+        }
+      ],
+      "surfaces": {
+        "flooring": "collector",
+        "millwork": "collector",
+        "countertop": "collector",
+        "acousticWall": "collector"
+      },
+      "expected": {
+        "totalFurnitureUnits": 2,
+        "furnitureSubtotalVnd": 132100000,
+        "surfacesSubtotalVnd": 535730000,
+        "combinedSubtotalVnd": 667830000,
+        "installationFeeVnd": 40100000,
+        "vatVnd": 56600000,
+        "grandTotalVnd": 764530000,
+        "grandTotalUsd": 30100,
+        "grandTotalEur": 27700,
+        "grandTotalDkk": 206630,
+        "depositVnd": 229400000,
+        "surfaceCarbonKgCo2e": 1756.0,
+        "criticalPathWeeks": 8
+      }
+    }
+  ],
+  "budgetAutoFitCases": [
+    {
+      "id": "autofit-feasible-260m-40m2",
+      "roomAreaM2": 40.0,
+      "targetBudgetVnd": 260000000,
+      "expectedFeasible": true,
+      "maxCostVnd": 260000000,
+      "minCompositeScore": 7.5
+    },
+    {
+      "id": "autofit-infeasible-50m-40m2",
+      "roomAreaM2": 40.0,
+      "targetBudgetVnd": 50000000,
+      "expectedFeasible": false,
+      "expectedAllEssential": true
+    }
+  ],
+  "nkbaCases": [
+    {
+      "id": "nkba-optimal-triangle",
+      "sinkToCooktopM": 1.85,
+      "cooktopToFridgeM": 2.2,
+      "fridgeToSinkM": 2.35,
+      "islandObstruction": false,
+      "islandEncroachmentCm": 0,
+      "expectedPerimeterM": 6.4,
+      "expectedPass": true
+    },
+    {
+      "id": "nkba-island-encroachment-violation",
+      "sinkToCooktopM": 1.9,
+      "cooktopToFridgeM": 2.1,
+      "fridgeToSinkM": 2.2,
+      "islandObstruction": true,
+      "islandEncroachmentCm": 45,
+      "expectedPerimeterM": 6.2,
+      "expectedPass": false
+    }
+  ],
+  "rulerCases": [
+    {
+      "id": "ruler-3-4-5-triangle",
+      "start": { "xM": 1.0, "yM": 1.0 },
+      "end": { "xM": 4.0, "yM": 5.0 },
+      "expectedLengthM": 5.0,
+      "expectedLengthFt": 16.4
+    },
+    {
+      "id": "ruler-lounge-clearance",
+      "start": { "xM": 2.2, "yM": 1.5 },
+      "end": { "xM": 2.2, "yM": 3.0 },
+      "expectedLengthM": 1.5,
+      "expectedLengthFt": 4.92
+    }
+  ],
+  "escrowLockCases": [
+    {
+      "id": "escrow-idempotent-and-409-lock",
+      "slotId": "CPH-GOLDEN-2027-04-10-1100",
+      "studioLocation": "Copenhagen Bredgade Gallery",
+      "slotStartUtc": "2027-04-10T11:00:00Z",
+      "firstKey": "golden-key-alpha-01",
+      "contenderKey": "golden-key-beta-02",
+      "expectedFirstStatus": 201,
+      "expectedReplayStatus": 200,
+      "expectedMismatchStatus": 409,
+      "expectedContenderStatus": 409
+    }
+  ]
+}

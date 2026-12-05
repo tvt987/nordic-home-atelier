@@ -1,5 +1,13 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { FURNITURE_CATALOG, getFurnitureById, type FurnitureId } from '../engines/catalog';
+import {
+  computeFloorplanSunPolygon,
+  computeRulerMeasurement,
+  formatRulerLength,
+  type MeasurementUnit,
+  type RulerMeasurement,
+  type RulerPoint2D,
+} from '../engines/designPackages';
 import {
   getFabricFinish,
   getWoodFinish,
@@ -35,18 +43,13 @@ import {
   CheckIcon,
   ChevronDirectionIcon,
   CopyIcon,
-  Cube3DIcon,
   DownloadIcon,
-  GridIcon,
   PlusIcon,
   RotateCwIcon,
   SaveIcon,
   TrashIcon,
+  TriangleRulerIcon,
 } from './Icons';
-
-const Penthouse3DStage = lazy(() =>
-  import('./Penthouse3DStage').then((m) => ({ default: m.Penthouse3DStage }))
-);
 
 export interface SavedRoomDesign {
   id: string;
@@ -72,7 +75,6 @@ interface RoomPlannerSectionProps {
   onLoadPreset: (preset: ArchitecturalPreset) => void;
   onPlaceFurniture: (catalogId: FurnitureId) => void;
   woodId: WoodFinishId;
-  onSelectWood: (woodId: WoodFinishId) => void;
   fabricId: FabricFinishId;
   metrics: RoomMetrics;
   savedDesigns: SavedRoomDesign[];
@@ -80,9 +82,14 @@ interface RoomPlannerSectionProps {
   onLoadSavedDesign: (design: SavedRoomDesign) => void;
   onDeleteSavedDesign: (id: string) => void;
   onSyncRoomToBom: () => void;
-  stagePaused?: boolean;
-  onToggleStagePause?: () => void;
-  cameraResetSignal?: number;
+  solarHour: number;
+  rulerMode: boolean;
+  onToggleRulerMode: () => void;
+  measurementUnit: MeasurementUnit;
+  onChangeMeasurementUnit: (u: MeasurementUnit) => void;
+  measurements: readonly RulerMeasurement[];
+  onAddMeasurement: (m: RulerMeasurement) => void;
+  onClearMeasurements: () => void;
 }
 
 const SCALE = 100; // 100 SVG units = 1.0 meter
@@ -105,7 +112,6 @@ export function RoomPlannerSection({
   onLoadPreset,
   onPlaceFurniture,
   woodId,
-  onSelectWood,
   fabricId,
   metrics,
   savedDesigns,
@@ -113,12 +119,17 @@ export function RoomPlannerSection({
   onLoadSavedDesign,
   onDeleteSavedDesign,
   onSyncRoomToBom,
-  stagePaused,
-  onToggleStagePause,
-  cameraResetSignal,
+  solarHour,
+  rulerMode,
+  onToggleRulerMode,
+  measurementUnit,
+  onChangeMeasurementUnit,
+  measurements,
+  onAddMeasurement,
+  onClearMeasurements,
 }: RoomPlannerSectionProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [studioView, setStudioView] = useState<'3d' | '2d'>('3d');
+  const [pendingRulerStart, setPendingRulerStart] = useState<RulerPoint2D | null>(null);
   const [dragState, setDragState] = useState<{
     instanceId: string;
     offsetXM: number;
@@ -126,6 +137,8 @@ export function RoomPlannerSection({
   } | null>(null);
   const [saveName, setSaveName] = useState('');
   const [syncFlash, setSyncFlash] = useState(false);
+
+  const sunPoly = useMemo(() => computeFloorplanSunPolygon(room, solarHour), [room, solarHour]);
 
   const wood = getWoodFinish(woodId);
   const fabric = getFabricFinish(fabricId);
@@ -490,59 +503,68 @@ export function RoomPlannerSection({
           </div>
         )}
 
-        {/* Primary Studio Stage Switcher: [3D PENTHOUSE STUDIO | 2D ARCHITECTURAL CAD] */}
+        {/* 2D CAD Toolbar: 2-Point Meter/Feet Ruler + Live Hourly Sun Projection Badge */}
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div
-            className="inline-flex w-full rounded-full border p-1 sm:w-auto"
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            role="tablist"
-            aria-label="Primary Architectural Studio Stage View"
-          >
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              role="tab"
-              aria-selected={studioView === '3d'}
-              data-studio-view="3d"
-              onClick={() => setStudioView('3d')}
-              className="font-mono-tech inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[10px] font-semibold tracking-[0.09em] uppercase transition-all sm:flex-initial sm:gap-2 sm:px-4 sm:text-[11px] sm:tracking-[0.11em]"
+              onClick={() => {
+                setPendingRulerStart(null);
+                onToggleRulerMode();
+              }}
+              className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[10px] font-semibold tracking-[0.1em] uppercase transition-all cursor-pointer"
               style={
-                studioView === '3d'
+                rulerMode
                   ? {
                       backgroundColor: 'var(--btn-primary-bg)',
+                      borderColor: 'var(--btn-primary-bg)',
                       color: 'var(--btn-primary-ink)',
                     }
-                  : {
-                      color: 'var(--ink-muted)',
-                    }
+                  : { backgroundColor: 'var(--surface)', color: 'var(--ink)' }
               }
             >
-              <Cube3DIcon className="h-3.5 w-3.5 shrink-0" />
-              <span className="sm:hidden">{lang === 'vi' ? '3D Penthouse' : '3D Studio'}</span>
-              <span className="hidden sm:inline">{lang === 'vi' ? '3D Penthouse Studio' : '3D Penthouse Studio'}</span>
+              <TriangleRulerIcon className="h-3.5 w-3.5" />
+              <span>
+                {rulerMode
+                  ? lang === 'vi'
+                    ? 'Đang Bật Thước Đo 2 Điểm'
+                    : '2-Point Ruler Active'
+                  : lang === 'vi'
+                    ? 'Thước Đo Khoảng Cách 2 Điểm'
+                    : '2-Point Measurement Ruler'}
+              </span>
             </button>
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={studioView === '2d'}
-              data-studio-view="2d"
-              onClick={() => setStudioView('2d')}
-              className="font-mono-tech inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[10px] font-semibold tracking-[0.09em] uppercase transition-all sm:flex-initial sm:gap-2 sm:px-4 sm:text-[11px] sm:tracking-[0.11em]"
-              style={
-                studioView === '2d'
-                  ? {
-                      backgroundColor: 'var(--btn-primary-bg)',
-                      color: 'var(--btn-primary-ink)',
-                    }
-                  : {
-                      color: 'var(--ink-muted)',
-                    }
-              }
+            <div
+              className="inline-flex rounded-full border p-0.5"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
-              <GridIcon className="h-3.5 w-3.5 shrink-0" />
-              <span className="sm:hidden">{lang === 'vi' ? '2D CAD' : '2D CAD'}</span>
-              <span className="hidden sm:inline">{lang === 'vi' ? 'Mặt Bằng 2D CAD' : '2D Architectural CAD'}</span>
-            </button>
+              {(['metric', 'imperial'] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() => onChangeMeasurementUnit(u)}
+                  className="font-mono-tech rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase cursor-pointer"
+                  style={
+                    measurementUnit === u
+                      ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' }
+                      : { color: 'var(--ink-muted)' }
+                  }
+                >
+                  {u === 'metric' ? 'Meters (m)' : 'Feet (ft)'}
+                </button>
+              ))}
+            </div>
+
+            {measurements.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearMeasurements}
+                className="font-mono-tech rounded-full border px-3 py-1 text-[10px] uppercase text-[var(--terracotta)] hover:border-[var(--terracotta)] cursor-pointer"
+              >
+                {lang === 'vi' ? `Xóa ${measurements.length} Đường Đo` : `Clear ${measurements.length} Lines`}
+              </button>
+            )}
           </div>
 
           <div className="font-mono-tech flex flex-wrap items-center gap-2 text-[10px] tracking-[0.12em] uppercase text-[var(--ink-faint)]">
@@ -551,27 +573,22 @@ export function RoomPlannerSection({
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
               <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--sage)' }} />
-              {lang === 'vi' ? 'ĐỒNG BỘ TRỰC TIẾP 3D ↔ 2D ↔ BOQ' : 'LIVE SYNC 3D ↔ 2D CAD ↔ BOQ'}
+              {lang === 'vi' ? 'ĐỒNG BỘ 1:1 VỚI 3D LOFT TRÊN CÙNG' : 'SYNCED 1:1 WITH LIVE 3D LOFT ABOVE'}
             </span>
             <span
               className="inline-flex items-center rounded-full border px-2.5 py-1 text-[var(--ink-muted)]"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
-              {metrics.areaM2.toFixed(1)} m² · {metrics.circulationRatioPct.toFixed(0)}% FLOW
+              {sunPoly.visible
+                ? `SUN SHAFT ${sunPoly.depthM.toFixed(2)}m`
+                : 'EVENING HYGGE'} · {metrics.areaM2.toFixed(1)} m²
             </span>
           </div>
         </div>
 
-        {/* Main Architectural Studio Workbench (Wide Cinematic 2-Col in 3D, Precision 3-Col in 2D CAD) */}
-        <div
-          className={`mt-4 grid grid-cols-1 gap-5 ${
-            studioView === '3d'
-              ? 'xl:grid-cols-[minmax(0,1fr)_324px]'
-              : 'xl:grid-cols-[276px_minmax(0,1fr)_304px]'
-          }`}
-        >
-          {/* LEFT RAIL (Shown in 2D Architectural CAD mode): Room Envelope + 10-Piece Furniture Palette */}
-          {studioView === '2d' && (
+        {/* Main 3-Column 2D Architectural CAD Blueprint Workbench */}
+        <div className="mt-4 grid grid-cols-1 gap-5 xl:grid-cols-[276px_minmax(0,1fr)_304px]">
+          {/* LEFT RAIL: Room Envelope + 10-Piece Furniture Palette */}
           <div className="flex flex-col gap-4">
             {/* Room Dimensions Sliders */}
             <div
@@ -723,43 +740,9 @@ export function RoomPlannerSection({
               </div>
             </div>
           </div>
-          )}
 
-          {/* CENTER STAGE: 3D Sunlit Penthouse Studio (default) OR 2D Millimeter CAD Floorplan */}
+          {/* CENTER STAGE: 2D Millimeter CAD Floorplan + Live Hourly Sun Projection + 2-Pt Ruler */}
           <div className="flex flex-col gap-3">
-            {studioView === '3d' ? (
-              <Suspense
-                fallback={
-                  <div
-                    className="flex h-[520px] items-center justify-center rounded-2xl border"
-                    style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-                    aria-busy="true"
-                  >
-                    <span className="font-mono-tech text-[11px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
-                      {lang === 'vi'
-                        ? 'Đang khởi tạo 3D Penthouse Studio...'
-                        : 'Initializing 3D Sunlit Penthouse Studio...'}
-                    </span>
-                  </div>
-                }
-              >
-                <Penthouse3DStage
-                  lang={lang}
-                  room={room}
-                  items={items}
-                  onChangeItems={onChangeItems}
-                  selectedId={selectedId}
-                  onSelectId={onSelectId}
-                  woodId={woodId}
-                  onSelectWood={onSelectWood}
-                  fabricId={fabricId}
-                  metrics={metrics}
-                  isPaused={stagePaused}
-                  onTogglePause={onToggleStagePause}
-                  resetSignal={cameraResetSignal}
-                />
-              </Suspense>
-            ) : (
             <div
               className="relative overflow-hidden rounded-2xl border p-3 sm:p-4"
               style={{
@@ -787,7 +770,30 @@ export function RoomPlannerSection({
                   onPointerMove={handleSvgPointerMove}
                   onPointerUp={handleSvgPointerUp}
                   onPointerCancel={handleSvgPointerUp}
-                  onPointerDown={() => onSelectId(null)}
+                  onPointerDown={(e) => {
+                    if (rulerMode) {
+                      const pt = clientToRoomMeters(e.clientX, e.clientY);
+                      if (pt) {
+                        const clamped: RulerPoint2D = {
+                          xM: Math.round(Math.max(0, Math.min(room.widthM, pt.xM)) * 100) / 100,
+                          yM: Math.round(Math.max(0, Math.min(room.depthM, pt.yM)) * 100) / 100,
+                        };
+                        if (!pendingRulerStart) {
+                          setPendingRulerStart(clamped);
+                        } else {
+                          const m = computeRulerMeasurement(
+                            `CAD-${measurements.length + 1}`,
+                            pendingRulerStart,
+                            clamped
+                          );
+                          if (m.lengthM >= 0.05) onAddMeasurement(m);
+                          setPendingRulerStart(null);
+                        }
+                      }
+                      return;
+                    }
+                    onSelectId(null);
+                  }}
                   role="application"
                   aria-label="Interactive 2D Millimeter Architectural Floorplan Canvas"
                 >
@@ -881,6 +887,21 @@ export function RoomPlannerSection({
                     height={roomPxH}
                     fill="var(--canvas-bg)"
                   />
+
+                  {/* Live Hourly West-Window Sunlight Shadow Projection Polygon */}
+                  {sunPoly.visible && (
+                    <polygon
+                      points={sunPoly.points
+                        .map((p) => `${PAD_LEFT + p.xM * SCALE},${PAD_TOP + p.yM * SCALE}`)
+                        .join(' ')}
+                      fill={sunPoly.tintHex}
+                      fillOpacity={sunPoly.opacity}
+                      stroke={sunPoly.tintHex}
+                      strokeWidth="1.4"
+                      strokeDasharray="6 4"
+                      pointerEvents="none"
+                    />
+                  )}
 
                   {/* Millimeter Grid (500mm minor / 1000mm major) */}
                   {verticalGridSteps.map((x) => {
@@ -1157,10 +1178,46 @@ export function RoomPlannerSection({
                       </g>
                     );
                   })}
+                  {/* 2-Point Meter/Feet Measurement Ruler Lines */}
+                  {measurements.map((m) => {
+                    const x1 = PAD_LEFT + m.start.xM * SCALE;
+                    const y1 = PAD_TOP + m.start.yM * SCALE;
+                    const x2 = PAD_LEFT + m.end.xM * SCALE;
+                    const y2 = PAD_TOP + m.end.yM * SCALE;
+                    const mx = (x1 + x2) / 2;
+                    const my = (y1 + y2) / 2;
+                    return (
+                      <g key={m.id} pointerEvents="none">
+                        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="var(--walnut)" strokeWidth="2.2" />
+                        <circle cx={x1} cy={y1} r="4.5" fill="var(--walnut)" />
+                        <circle cx={x2} cy={y2} r="4.5" fill="var(--walnut)" />
+                        <rect x={mx - 48} y={my - 11} width={96} height={22} rx={11} fill="var(--walnut)" />
+                        <text
+                          x={mx}
+                          y={my + 3.5}
+                          textAnchor="middle"
+                          fontSize="9.5"
+                          fontWeight="600"
+                          className="font-mono-tech"
+                          fill="#fffdf9"
+                        >
+                          {formatRulerLength(m.lengthM, measurementUnit)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {pendingRulerStart && (
+                    <circle
+                      cx={PAD_LEFT + pendingRulerStart.xM * SCALE}
+                      cy={PAD_TOP + pendingRulerStart.yM * SCALE}
+                      r="5.5"
+                      fill="var(--walnut)"
+                      pointerEvents="none"
+                    />
+                  )}
                 </svg>
               </div>
             </div>
-            )}
 
             {/* Selected Furniture Precision Control Bar (Synced live with both 3D & 2D CAD!) */}
             <div
@@ -1261,8 +1318,8 @@ export function RoomPlannerSection({
               )}
             </div>
 
-            {/* Compact 3D Mode Quick-Place Furniture Strip */}
-            {studioView === '3d' && (
+            {/* Quick-Place Furniture Strip */}
+            {false && (
               <div
                 className="rounded-2xl border p-3.5"
                 style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}

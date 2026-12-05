@@ -1,17 +1,29 @@
 import { useState } from 'react';
-import type { CurrencyCode } from '../engines/pricing';
+import type { ApiRuntimeMode } from '../engines/apiClient';
+import { CURRENCY_CODES, type CurrencyCode } from '../engines/pricing';
 import type { Language, Translations } from '../i18n/translations';
 import { BrandMarkIcon, CloseIcon, MenuIcon, MoonIcon, PrinterIcon, SunIcon } from './Icons';
+
+export type WorkbenchDrawerTab =
+  | 'inspect'
+  | 'packages'
+  | 'cad'
+  | 'circadian'
+  | 'compare'
+  | 'order';
 
 interface NavbarProps {
   t: Translations;
   lang: Language;
   onToggleLang: () => void;
   currency: CurrencyCode;
-  onToggleCurrency: () => void;
+  onChangeCurrency: (next: CurrencyCode) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   bomUnits: number;
+  apiMode: ApiRuntimeMode;
+  activeTab: WorkbenchDrawerTab;
+  onSelectTab: (tab: WorkbenchDrawerTab) => void;
   onPrintProposal: () => void;
   onToggleShortcutsHelp?: () => void;
   shortcutsOpen?: boolean;
@@ -22,67 +34,105 @@ export function Navbar({
   lang,
   onToggleLang,
   currency,
-  onToggleCurrency,
+  onChangeCurrency,
   theme,
   onToggleTheme,
   bomUnits,
+  apiMode,
+  activeTab,
+  onSelectTab,
   onPrintProposal,
   onToggleShortcutsHelp,
   shortcutsOpen,
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const navLinks = [
-    { href: '#planner', label: t.nav.planner },
-    { href: '#daylight-lab', label: t.nav.daylightLab },
-    { href: '#tradeoff', label: t.nav.tradeoff },
-    { href: '#materials', label: t.nav.materials },
-    { href: '#collection', label: t.nav.collection },
-    { href: '#bom', label: t.nav.bom },
+  const tabItems: readonly { id: WorkbenchDrawerTab; en: string; vi: string }[] = [
+    { id: 'inspect', en: 'Inspector', vi: 'Vật Liệu 3D' },
+    { id: 'packages', en: 'Packages', vi: 'Gói Thiết Kế' },
+    { id: 'cad', en: '2D CAD & Ruler', vi: '2D CAD & Thước' },
+    { id: 'circadian', en: 'Circadian', vi: 'Ánh Sáng' },
+    { id: 'compare', en: 'Compare (3)', vi: 'So Sánh (3)' },
+    { id: 'order', en: 'Order & Export', vi: 'Đặt Hàng & PDF' },
   ];
+
+  const cycleCurrency = () => {
+    const idx = CURRENCY_CODES.indexOf(currency);
+    const next = CURRENCY_CODES[(idx + 1) % CURRENCY_CODES.length] ?? 'USD';
+    onChangeCurrency(next);
+  };
 
   return (
     <header
-      className="no-print sticky top-0 z-40 border-b backdrop-blur-md transition-colors"
+      className="no-print sticky top-0 z-40 border-b transition-colors"
       style={{
-        backgroundColor: theme === 'light' ? 'rgba(247, 245, 240, 0.92)' : 'rgba(17, 16, 14, 0.9)',
+        height: '56px',
+        backgroundColor: theme === 'light' ? 'rgba(247, 245, 240, 0.94)' : 'rgba(17, 16, 14, 0.94)',
         borderColor: 'var(--border)',
       }}
     >
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
-        <a href="#top" className="flex items-center gap-2 shrink-0">
-          <BrandMarkIcon className="h-6 w-6 text-[var(--walnut)] sm:h-7 sm:w-7" />
-          <div className="leading-none">
-            <div className="flex items-center gap-1.5">
-              <span className="font-display block text-base font-semibold tracking-[0.11em] uppercase sm:text-lg sm:tracking-[0.14em]">
-                Nordic Atelier
-              </span>
-              <span
-                className="font-mono-tech hidden rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--walnut)] sm:inline-block"
-                style={{ backgroundColor: 'var(--walnut-soft)', borderColor: 'var(--walnut)' }}
-              >
-                v4.0
+      <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-2 px-3 sm:px-4">
+        {/* Brand Identity + Live/Twin Badge */}
+        <div className="flex items-center gap-2 shrink-0">
+          <a href="#loft-stage" className="flex items-center gap-2 shrink-0">
+            <BrandMarkIcon className="h-5 w-5 text-[var(--walnut)] sm:h-6 sm:w-6" />
+            <div className="leading-none">
+              <div className="flex items-center gap-1.5">
+                <span className="font-display block text-sm font-semibold tracking-[0.11em] uppercase sm:text-base sm:tracking-[0.13em]">
+                  Nordic Atelier
+                </span>
+                <span
+                  className="font-mono-tech hidden rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--walnut)] sm:inline-block"
+                  style={{ backgroundColor: 'var(--walnut-soft)', borderColor: 'var(--walnut)' }}
+                >
+                  v5.0
+                </span>
+              </div>
+              <span className="font-mono-tech hidden text-[9px] tracking-[0.16em] uppercase text-[var(--ink-faint)] md:block">
+                Copenhagen Loft Spatial Twin
               </span>
             </div>
-            <span className="font-mono-tech hidden text-[10px] tracking-[0.2em] uppercase text-[var(--ink-faint)] sm:block">
-              Copenhagen · Kyoto
-            </span>
-          </div>
-        </a>
+          </a>
 
-        <nav className="hidden items-center gap-4 lg:flex" aria-label="Primary Navigation">
-          {navLinks.map((link) => (
-            <a
-              key={link.href}
-              href={link.href}
-              className="whitespace-nowrap text-[11px] font-medium tracking-[0.1em] uppercase text-[var(--ink-muted)] transition-colors hover:text-[var(--ink)]"
-            >
-              {link.label}
-            </a>
-          ))}
+          <span
+            data-testid="api-mode-pill"
+            className="font-mono-tech hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.1em] xl:inline-flex"
+            style={{
+              backgroundColor: 'var(--sage-soft)',
+              borderColor: 'var(--sage)',
+              color: 'var(--sage)',
+            }}
+          >
+            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--sage)' }} />
+            {apiMode === 'live' ? 'LIVE API' : 'DETERMINISTIC TWIN'}
+          </span>
+        </div>
+
+        {/* Workbench Persistent Mode Triggers (Never unmounts 3D Loft!) */}
+        <nav className="hidden items-center gap-1 lg:flex" aria-label="Workbench Modules">
+          {tabItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`nav-workbench-${item.id}`}
+                onClick={() => onSelectTab(item.id)}
+                className="font-mono-tech whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-semibold tracking-[0.08em] uppercase transition-colors cursor-pointer"
+                style={
+                  active
+                    ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' }
+                    : { color: 'var(--ink-muted)' }
+                }
+              >
+                {lang === 'vi' ? item.vi : item.en}
+              </button>
+            );
+          })}
         </nav>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Right Controls: Multi-Currency (USD/EUR/VND/DKK), EN/VI, Theme, PDF, BOM */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {onToggleShortcutsHelp && (
             <button
               type="button"
@@ -90,7 +140,7 @@ export function Navbar({
               onClick={onToggleShortcutsHelp}
               aria-label="Keyboard shortcuts (?)"
               title={lang === 'vi' ? 'Phím tắt Studio (?)' : 'Studio Shortcuts (?)'}
-              className="font-mono-tech hidden h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-bold transition-colors sm:flex cursor-pointer"
+              className="font-mono-tech hidden h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold transition-colors xl:flex cursor-pointer"
               style={
                 shortcutsOpen
                   ? {
@@ -98,59 +148,85 @@ export function Navbar({
                       color: 'var(--btn-primary-ink)',
                       borderColor: 'var(--btn-primary-bg)',
                     }
-                  : {
-                      color: 'var(--ink-muted)',
-                    }
+                  : { color: 'var(--ink-muted)' }
               }
             >
               ?
             </button>
           )}
 
+          {/* Desktop 4-Currency Segmented Control */}
+          <div
+            className="hidden items-center rounded-full border p-0.5 md:inline-flex"
+            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            role="group"
+            aria-label="Currency Selector"
+          >
+            {CURRENCY_CODES.map((code) => (
+              <button
+                key={code}
+                type="button"
+                data-testid={`currency-btn-${code}`}
+                onClick={() => onChangeCurrency(code)}
+                className="font-mono-tech rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase transition-colors cursor-pointer"
+                style={
+                  currency === code
+                    ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' }
+                    : { color: 'var(--ink-muted)' }
+                }
+              >
+                {code}
+              </button>
+            ))}
+          </div>
+
+          {/* Mobile Currency Cycler */}
           <button
             type="button"
+            onClick={cycleCurrency}
+            className="font-mono-tech h-7 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold uppercase md:hidden cursor-pointer"
+            aria-label="Switch Currency"
+          >
+            {currency}
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-lang-btn"
             onClick={onToggleLang}
-            className="font-mono-tech h-8 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium tracking-wider uppercase transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)] sm:px-2.5 sm:text-[11px]"
+            className="font-mono-tech h-7 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold tracking-wider uppercase transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)] cursor-pointer"
             aria-label="Toggle Language"
           >
-            <span className="sm:hidden">{lang.toUpperCase()}</span>
-            <span className="hidden sm:inline">{lang === 'en' ? 'EN / VI' : 'VI / EN'}</span>
+            {lang === 'en' ? 'EN/VI' : 'VI/EN'}
           </button>
 
           <button
             type="button"
-            onClick={onToggleCurrency}
-            className="font-mono-tech h-8 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium tracking-wider uppercase transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)] sm:px-2.5 sm:text-[11px]"
-            aria-label="Toggle Currency"
-          >
-            {currency === 'VND' ? 'VNĐ' : 'USD'}
-          </button>
-
-          <button
-            type="button"
+            data-testid="toggle-theme-btn"
             onClick={onToggleTheme}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[var(--ink-muted)] transition-colors hover:border-[var(--walnut)] hover:text-[var(--ink)]"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[var(--ink-muted)] transition-colors hover:border-[var(--walnut)] hover:text-[var(--ink)] cursor-pointer"
             aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
           >
-            {theme === 'light' ? <MoonIcon className="h-4 w-4" /> : <SunIcon className="h-4 w-4" />}
+            {theme === 'light' ? <MoonIcon className="h-3.5 w-3.5" /> : <SunIcon className="h-3.5 w-3.5" />}
           </button>
 
           <button
             type="button"
+            data-testid="masthead-print-pdf-btn"
             onClick={onPrintProposal}
-            className="hidden h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[11px] font-medium tracking-wider uppercase text-[var(--ink-muted)] transition-colors hover:border-[var(--walnut)] hover:text-[var(--ink)] xl:inline-flex"
+            className="hidden h-7 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[10px] font-semibold tracking-wider uppercase text-[var(--ink-muted)] transition-colors hover:border-[var(--walnut)] hover:text-[var(--ink)] 2xl:inline-flex cursor-pointer"
           >
-            <PrinterIcon className="h-3.5 w-3.5" />
+            <PrinterIcon className="h-3 w-3" />
             <span>{t.nav.printProposal}</span>
           </button>
 
           <a
             href="#bom"
-            className="font-mono-tech hidden h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[11px] font-semibold tracking-wider uppercase transition-opacity hover:opacity-90 sm:inline-flex"
+            className="font-mono-tech hidden h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[10px] font-semibold tracking-wider uppercase transition-opacity hover:opacity-90 sm:inline-flex"
             style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' }}
           >
             <span>{t.nav.bomCountLabel}</span>
-            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-black/15 px-1 text-[10px]">
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-black/15 px-1 text-[9px]">
               {bomUnits}
             </span>
           </a>
@@ -158,40 +234,53 @@ export function Navbar({
           <button
             type="button"
             onClick={() => setMobileOpen((prev) => !prev)}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[var(--ink)] lg:hidden"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[var(--ink)] lg:hidden cursor-pointer"
             aria-label="Toggle Menu"
             aria-expanded={mobileOpen}
           >
-            {mobileOpen ? <CloseIcon className="h-4 w-4" /> : <MenuIcon className="h-4 w-4" />}
+            {mobileOpen ? <CloseIcon className="h-3.5 w-3.5" /> : <MenuIcon className="h-3.5 w-3.5" />}
           </button>
         </div>
       </div>
 
       {mobileOpen && (
         <div
-          className="border-t px-4 py-4 lg:hidden"
+          className="border-t px-4 py-3 lg:hidden"
           style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
         >
-          <div className="flex flex-col gap-3">
-            {navLinks.map((link) => (
-              <a
-                key={link.href}
-                href={link.href}
-                onClick={() => setMobileOpen(false)}
-                className="text-xs font-medium tracking-[0.14em] uppercase text-[var(--ink)] py-1"
+          <div className="grid grid-cols-2 gap-2">
+            {tabItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelectTab(item.id);
+                  setMobileOpen(false);
+                }}
+                className="font-mono-tech rounded-lg border px-2.5 py-2 text-left text-[10px] font-semibold uppercase"
+                style={
+                  activeTab === item.id
+                    ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' }
+                    : { backgroundColor: 'var(--bg)', color: 'var(--ink)' }
+                }
               >
-                {link.label}
-              </a>
+                {lang === 'vi' ? item.vi : item.en}
+              </button>
             ))}
+          </div>
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <span className="font-mono-tech text-[10px] uppercase text-[var(--sage)]">
+              {apiMode === 'live' ? 'LIVE API' : 'DETERMINISTIC TWIN'}
+            </span>
             <button
               type="button"
               onClick={() => {
                 setMobileOpen(false);
                 onPrintProposal();
               }}
-              className="mt-1 inline-flex items-center justify-center gap-2 rounded-full border px-4 py-2 text-xs font-medium tracking-wider uppercase"
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase"
             >
-              <PrinterIcon className="h-4 w-4" />
+              <PrinterIcon className="h-3.5 w-3.5" />
               <span>{t.nav.printProposal}</span>
             </button>
           </div>

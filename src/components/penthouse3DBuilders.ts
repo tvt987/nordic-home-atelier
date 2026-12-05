@@ -1,12 +1,29 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { FurnitureId } from '../engines/catalog';
+import type { ArchitecturalSurfaceId, NordicPackage3DTheme } from '../engines/designPackages';
 import type {
   KitchenIslandState,
   PenthouseEnvelope,
   PenthouseMaterialPalette,
 } from '../engines/penthouse3DEngine';
 import { room2DToWorld3D } from '../engines/penthouse3DEngine';
+import {
+  createArchitecturalConcretePbr,
+  createArchitecturalWoodPbr,
+  createAtmosphericSkyMaterial,
+  createBrushedMetalPbr,
+  createItalianTravertinePbr,
+  createSectionCutawayMaterial,
+  createWaterFresnelMaterial,
+  type ArchitecturalWoodPreset,
+  type PbrTextureStack,
+} from '../graphics';
+import {
+  createFireplaceEmberMaterial,
+  createNordicSunShaftMaterial,
+} from '../graphics/nordicInteriorShaders';
 
 // ---------------------------------------------------------------------------
 // Deterministic Pseudo-Random Helper (zero visual flicker across rebuilds)
@@ -32,18 +49,143 @@ function adjustHexLuminance(hex: string, factor: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
+function tagSurface(obj: THREE.Object3D, surfaceKind: ArchitecturalSurfaceId): void {
+  obj.userData = { ...obj.userData, surfaceKind };
+}
+
+function enableShadows(obj: THREE.Object3D, cast = true, receive = true) {
+  obj.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      child.castShadow = cast;
+      child.receiveShadow = receive;
+    }
+  });
+}
+
+/**
+ * Merges static sibling/descendant meshes sharing identical material, surfaceKind,
+ * and shadow flags into single draw calls while preserving InstancedMeshes,
+ * ShaderMaterials (unless explicitly opted in), and preserveSeparate meshes.
+ */
+function mergeStaticMeshesByMaterial(
+  root: THREE.Group,
+  options?: { allowShaderMaterial?: boolean }
+): void {
+  root.updateMatrixWorld(true);
+  const rootInv = root.matrixWorld.clone().invert();
+  const relMatrix = new THREE.Matrix4();
+
+  interface Bucket {
+    material: THREE.Material;
+    surfaceKind: ArchitecturalSurfaceId | undefined;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    meshes: THREE.Mesh[];
+  }
+
+  const buckets = new Map<string, Bucket>();
+  const allowShader = options?.allowShaderMaterial ?? false;
+
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    if (child instanceof THREE.InstancedMesh) return;
+    if (Array.isArray(child.material)) return;
+    if (!allowShader && child.material instanceof THREE.ShaderMaterial) return;
+    if (child.userData?.preserveSeparate) return;
+
+    const surfaceKind = child.userData?.surfaceKind as ArchitecturalSurfaceId | undefined;
+    const key = [
+      child.material.uuid,
+      surfaceKind ?? '',
+      child.castShadow ? '1' : '0',
+      child.receiveShadow ? '1' : '0',
+      String(child.renderOrder),
+    ].join('|');
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        material: child.material,
+        surfaceKind,
+        castShadow: child.castShadow,
+        receiveShadow: child.receiveShadow,
+        renderOrder: child.renderOrder,
+        meshes: [],
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.meshes.push(child);
+  });
+
+  for (const bucket of buckets.values()) {
+    if (bucket.meshes.length < 2) continue;
+
+    const bakedGeos: THREE.BufferGeometry[] = [];
+    for (const mesh of bucket.meshes) {
+      let geo = mesh.geometry.clone();
+      if (geo.index) {
+        const nonIdx = geo.toNonIndexed();
+        geo.dispose();
+        geo = nonIdx;
+      }
+      relMatrix.multiplyMatrices(rootInv, mesh.matrixWorld);
+      geo.applyMatrix4(relMatrix);
+
+      if (!geo.attributes.normal) {
+        geo.computeVertexNormals();
+      }
+      const posAttr = geo.attributes.position;
+      if (posAttr && !geo.attributes.uv) {
+        geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+      }
+      // Normalize attribute keys so mergeGeometries never rejects differing primitives
+      for (const attrName of Object.keys(geo.attributes)) {
+        if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+          geo.deleteAttribute(attrName);
+        }
+      }
+      bakedGeos.push(geo);
+    }
+
+    const merged = mergeGeometries(bakedGeos, false);
+    for (const g of bakedGeos) g.dispose();
+    if (!merged) continue;
+
+    for (const mesh of bucket.meshes) {
+      mesh.parent?.remove(mesh);
+      mesh.geometry.dispose();
+    }
+
+    const combined = new THREE.Mesh(merged, bucket.material);
+    combined.castShadow = bucket.castShadow;
+    combined.receiveShadow = bucket.receiveShadow;
+    combined.renderOrder = bucket.renderOrder;
+    if (bucket.surfaceKind) {
+      tagSurface(combined, bucket.surfaceKind);
+    }
+    root.add(combined);
+  }
+}
+
 // ---------------------------------------------------------------------------
-// 1. Procedural High-Resolution PBR Canvas Textures (Strict-CSP Zero-Network)
+// 1. Procedural Architectural Canvas + Foundry PBR Texture Stacks
 // ---------------------------------------------------------------------------
 
 export interface ProceduralTextureSet {
   herringboneDiffuse: THREE.CanvasTexture;
   herringboneBump: THREE.CanvasTexture;
   limewashDiffuse: THREE.CanvasTexture;
-  travertineDiffuse: THREE.CanvasTexture;
+  limewashBump: THREE.CanvasTexture;
   boucleDiffuse: THREE.CanvasTexture;
+  boucleBump: THREE.CanvasTexture;
   rugDiffuse: THREE.CanvasTexture;
-  woodGrainDiffuse: THREE.CanvasTexture;
+  artworkDiffuse: THREE.CanvasTexture;
+  woodPbr: PbrTextureStack;
+  travertinePbr: PbrTextureStack;
+  brassPbr: PbrTextureStack;
+  blackSteelPbr: PbrTextureStack;
+  concretePbr: PbrTextureStack;
   dispose: () => void;
 }
 
@@ -64,223 +206,192 @@ export function createHerringboneTextures(palette: PenthouseMaterialPalette): {
 
   ctx.fillStyle = palette.floorGrooveHex;
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#383838';
+  bCtx.fillStyle = '#323232';
   bCtx.fillRect(0, 0, size, size);
 
   const rand = mulberry32(4042);
-  // Tileable herringbone layout: plank aspect 4:1 (w = 32, l = 128)
   const plankW = 32;
   const plankL = 128;
 
-  // Draw interlocking L-pair zigzags cleanly tiling across 512x512
   for (let row = -2; row < 20; row++) {
     for (let col = -2; col < 10; col++) {
       const originX = col * plankL + (row % 2) * (plankL / 2);
       const originY = row * plankW;
       const isHorizontal = (row + col) % 2 === 0;
-
-      const x = originX;
-      const y = originY;
       const w = isHorizontal ? plankL : plankW;
       const h = isHorizontal ? plankW : plankL;
 
-      const tone = 0.955 + rand() * 0.085;
+      const tone = 0.945 + rand() * 0.1;
       const baseColor = rand() > 0.5 ? palette.floorBaseHex : palette.floorAltHex;
-      const fill = adjustHexLuminance(baseColor, tone);
+      ctx.fillStyle = adjustHexLuminance(baseColor, tone);
+      ctx.fillRect(originX + 0.75, originY + 0.75, w - 1.5, h - 1.5);
 
-      // Draw plank with delicate 1px architectural bevel seam
-      ctx.fillStyle = fill;
-      ctx.fillRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5);
-
-      // Fine woodgrain fibers running along plank length
       ctx.strokeStyle = palette.floorGrainHex;
-      ctx.globalAlpha = 0.14 + rand() * 0.1;
+      ctx.globalAlpha = 0.16 + rand() * 0.11;
       ctx.lineWidth = 1;
       for (let g = 0; g < 6; g++) {
         ctx.beginPath();
         if (isHorizontal) {
-          const gy = y + 3 + (g / 6) * (h - 6) + (rand() - 0.5) * 2;
-          ctx.moveTo(x + 2, gy);
+          const gy = originY + 3 + (g / 6) * (h - 6) + (rand() - 0.5) * 2;
+          ctx.moveTo(originX + 2, gy);
           ctx.bezierCurveTo(
-            x + w * 0.35,
+            originX + w * 0.35,
             gy + (rand() - 0.5) * 3,
-            x + w * 0.7,
+            originX + w * 0.7,
             gy + (rand() - 0.5) * 3,
-            x + w - 2,
+            originX + w - 2,
             gy
           );
         } else {
-          const gx = x + 3 + (g / 6) * (w - 6) + (rand() - 0.5) * 2;
-          ctx.moveTo(gx, y + 2);
+          const gx = originX + 3 + (g / 6) * (w - 6) + (rand() - 0.5) * 2;
+          ctx.moveTo(gx, originY + 2);
           ctx.bezierCurveTo(
             gx + (rand() - 0.5) * 3,
-            y + h * 0.35,
+            originY + h * 0.35,
             gx + (rand() - 0.5) * 3,
-            y + h * 0.7,
+            originY + h * 0.7,
             gx,
-            y + h - 2
+            originY + h - 2
           );
         }
         ctx.stroke();
       }
       ctx.globalAlpha = 1.0;
 
-      // Subtle light edge highlight on top/left plank bevel
-      ctx.fillStyle = 'rgba(255,250,240,0.08)';
-      ctx.fillRect(x + 1.5, y + 1.5, w - 3, 2);
+      ctx.fillStyle = 'rgba(255,250,240,0.09)';
+      ctx.fillRect(originX + 1.5, originY + 1.5, w - 3, 2);
 
-      // Matching bump height
-      const bVal = Math.round(180 + rand() * 45);
+      const bVal = Math.round(176 + rand() * 52);
       bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
-      bCtx.fillRect(x + 1.5, y + 1.5, w - 3, h - 3);
+      bCtx.fillRect(originX + 1.5, originY + 1.5, w - 3, h - 3);
     }
   }
 
   const diffuse = new THREE.CanvasTexture(diffCanvas);
   diffuse.wrapS = THREE.RepeatWrapping;
   diffuse.wrapT = THREE.RepeatWrapping;
-  diffuse.repeat.set(4.2, 3.2);
-  diffuse.rotation = Math.PI / 4; // True 45° Scandinavian herringbone diagonal chevron!
+  diffuse.repeat.set(4.4, 3.3);
+  diffuse.rotation = Math.PI / 4;
   diffuse.colorSpace = THREE.SRGBColorSpace;
   diffuse.anisotropy = 8;
 
   const bump = new THREE.CanvasTexture(bumpCanvas);
   bump.wrapS = THREE.RepeatWrapping;
   bump.wrapT = THREE.RepeatWrapping;
-  bump.repeat.set(4.2, 3.2);
+  bump.repeat.set(4.4, 3.3);
   bump.rotation = Math.PI / 4;
   bump.anisotropy = 4;
 
   return { diffuse, bump };
 }
 
-export function createWoodGrainTexture(baseHex: string, grainHex: string): THREE.CanvasTexture {
+export function createLimewashPlasterTextures(baseHex = '#f2ede4'): {
+  diffuse: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+} {
+  const size = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  const rand = mulberry32(9102);
 
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, 256, 256);
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = size;
+  bCanvas.height = size;
+  const bCtx = bCanvas.getContext('2d')!;
 
-  for (let i = 0; i < 42; i++) {
-    const y = rand() * 256;
-    ctx.strokeStyle = grainHex;
-    ctx.globalAlpha = 0.08 + rand() * 0.16;
-    ctx.lineWidth = 0.8 + rand() * 1.8;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(85, y + (rand() - 0.5) * 9, 170, y + (rand() - 0.5) * 9, 256, y);
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-export function createLimewashPlasterTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
   const rand = mulberry32(7731);
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
 
-  ctx.fillStyle = '#f2ede4';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle artisanal mineral limewash trowel clouds
-  for (let i = 0; i < 90; i++) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    const r = 35 + rand() * 95;
+  for (let i = 0; i < 110; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 34 + rand() * 100;
     const grad = ctx.createRadialGradient(x, y, 4, x, y, r);
-    const warm = rand() > 0.5;
-    grad.addColorStop(0, warm ? 'rgba(227, 217, 202, 0.14)' : 'rgba(255, 253, 248, 0.16)');
+    const warm = rand() > 0.48;
+    grad.addColorStop(0, warm ? 'rgba(205, 192, 174, 0.16)' : 'rgba(255, 253, 248, 0.18)');
     grad.addColorStop(1, 'rgba(242, 237, 228, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
+
+    const bTone = warm ? 105 : 155;
+    const bGrad = bCtx.createRadialGradient(x, y, 4, x, y, r);
+    bGrad.addColorStop(0, `rgba(${bTone},${bTone},${bTone},0.35)`);
+    bGrad.addColorStop(1, 'rgba(128,128,128,0)');
+    bCtx.fillStyle = bGrad;
+    bCtx.beginPath();
+    bCtx.arc(x, y, r, 0, Math.PI * 2);
+    bCtx.fill();
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(2.5, 1.5);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  const diffuse = new THREE.CanvasTexture(canvas);
+  diffuse.wrapS = THREE.RepeatWrapping;
+  diffuse.wrapT = THREE.RepeatWrapping;
+  diffuse.repeat.set(2.6, 1.5);
+  diffuse.colorSpace = THREE.SRGBColorSpace;
+
+  const bump = new THREE.CanvasTexture(bCanvas);
+  bump.wrapS = THREE.RepeatWrapping;
+  bump.wrapT = THREE.RepeatWrapping;
+  bump.repeat.set(2.6, 1.5);
+
+  return { diffuse, bump };
 }
 
-export function createTravertineTexture(): THREE.CanvasTexture {
+export function createBoucleTextures(
+  fabricHex: string,
+  weaveHex: string
+): { diffuse: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+  const size = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  const rand = mulberry32(5520);
 
-  ctx.fillStyle = '#e7dfd2';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Sedimentary Roman travertine horizontal bands
-  for (let i = 0; i < 65; i++) {
-    const y = rand() * 512;
-    const h = 3 + rand() * 14;
-    ctx.fillStyle =
-      rand() > 0.45 ? 'rgba(198, 185, 165, 0.22)' : 'rgba(247, 242, 233, 0.28)';
-    ctx.fillRect(0, y, 512, h);
-  }
-  for (let i = 0; i < 55; i++) {
-    const y = rand() * 512;
-    ctx.strokeStyle = 'rgba(166, 150, 128, 0.28)';
-    ctx.lineWidth = 0.7 + rand() * 1.4;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(160, y + (rand() - 0.5) * 10, 350, y + (rand() - 0.5) * 10, 512, y);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-export function createBoucleTexture(fabricHex: string, weaveHex: string): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = size;
+  bCanvas.height = size;
+  const bCtx = bCanvas.getContext('2d')!;
   const rand = mulberry32(3198);
 
   ctx.fillStyle = fabricHex;
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#707070';
+  bCtx.fillRect(0, 0, size, size);
 
-  // Tactile woven bouclé / stonewashed linen nubs
-  for (let y = 0; y < 256; y += 4) {
-    for (let x = 0; x < 256; x += 4) {
-      if (rand() > 0.42) {
-        ctx.fillStyle = rand() > 0.5 ? weaveHex : 'rgba(255,253,248,0.45)';
-        ctx.globalAlpha = 0.2 + rand() * 0.25;
+  for (let y = 0; y < size; y += 3) {
+    for (let x = 0; x < size; x += 3) {
+      if (rand() > 0.36) {
+        const hi = rand() > 0.48;
+        ctx.fillStyle = hi ? weaveHex : 'rgba(255,253,248,0.48)';
+        ctx.globalAlpha = 0.22 + rand() * 0.28;
         ctx.fillRect(x, y, 2.2, 2.2);
+
+        const bv = hi ? 185 : 95;
+        bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        bCtx.fillRect(x, y, 2, 2);
       }
     }
   }
   ctx.globalAlpha = 1;
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 4);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  const diffuse = new THREE.CanvasTexture(canvas);
+  diffuse.wrapS = THREE.RepeatWrapping;
+  diffuse.wrapT = THREE.RepeatWrapping;
+  diffuse.repeat.set(5, 5);
+  diffuse.colorSpace = THREE.SRGBColorSpace;
+
+  const bump = new THREE.CanvasTexture(bCanvas);
+  bump.wrapS = THREE.RepeatWrapping;
+  bump.wrapT = THREE.RepeatWrapping;
+  bump.repeat.set(5, 5);
+
+  return { diffuse, bump };
 }
 
 export function createWoolRugTexture(fabricHex: string, weaveHex: string): THREE.CanvasTexture {
@@ -293,21 +404,28 @@ export function createWoolRugTexture(fabricHex: string, weaveHex: string): THREE
   ctx.fillStyle = fabricHex;
   ctx.fillRect(0, 0, 512, 512);
 
-  // Hand-loomed Nordic ribbed wool weave
-  for (let y = 0; y < 512; y += 5) {
-    ctx.fillStyle = y % 10 === 0 ? weaveHex : 'rgba(255,252,246,0.35)';
-    ctx.globalAlpha = 0.16 + rand() * 0.12;
-    ctx.fillRect(0, y, 512, 2.5);
+  for (let y = 0; y < 512; y += 4) {
+    ctx.fillStyle = y % 8 === 0 ? weaveHex : 'rgba(255,252,246,0.36)';
+    ctx.globalAlpha = 0.16 + rand() * 0.14;
+    ctx.fillRect(0, y, 512, 2.2);
   }
   ctx.globalAlpha = 1;
 
-  // Delicate minimalist architectural border stripe
   ctx.strokeStyle = weaveHex;
-  ctx.globalAlpha = 0.52;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(22, 22, 468, 468);
+  ctx.globalAlpha = 0.54;
+  ctx.lineWidth = 7;
+  ctx.strokeRect(20, 20, 472, 472);
   ctx.lineWidth = 2;
   ctx.strokeRect(36, 36, 440, 440);
+  // Subtle Scandinavian minimalist cross-line motif
+  ctx.globalAlpha = 0.26;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(36, 175);
+  ctx.lineTo(476, 175);
+  ctx.moveTo(36, 337);
+  ctx.lineTo(476, 337);
+  ctx.stroke();
   ctx.globalAlpha = 1;
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -316,97 +434,40 @@ export function createWoolRugTexture(fabricHex: string, weaveHex: string): THREE
   return tex;
 }
 
-export function createExteriorSkyTexture(
-  topHex: string,
-  horizonHex: string,
-  isNight: boolean,
-  isGolden: boolean
-): THREE.CanvasTexture {
+export function createNordicGalleryArtworkTexture(accentHex: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
+  canvas.width = 256;
+  canvas.height = 340;
   const ctx = canvas.getContext('2d')!;
-  const rand = mulberry32(8842);
 
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, topHex);
-  grad.addColorStop(0.68, horizonHex);
-  grad.addColorStop(1, isNight ? '#0a1220' : horizonHex);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 256);
+  ctx.fillStyle = '#f3eee4';
+  ctx.fillRect(0, 0, 256, 340);
 
-  // Subtle warm sun halo glow at golden hour / dawn
-  if (isGolden && !isNight) {
-    const sunGrad = ctx.createRadialGradient(255, 165, 8, 255, 165, 150);
-    sunGrad.addColorStop(0, 'rgba(255, 240, 200, 0.85)');
-    sunGrad.addColorStop(0.35, 'rgba(255, 178, 102, 0.38)');
-    sunGrad.addColorStop(1, 'rgba(255, 150, 80, 0)');
-    ctx.fillStyle = sunGrad;
-    ctx.fillRect(0, 0, 512, 256);
-  }
+  // Textured warm linen canvas base stroke
+  ctx.fillStyle = '#e5dccb';
+  ctx.beginPath();
+  ctx.ellipse(128, 198, 76, 98, -0.12, 0, Math.PI * 2);
+  ctx.fill();
 
-  // Subtle stars at Copenhagen night
-  if (isNight) {
-    ctx.fillStyle = 'rgba(220, 232, 255, 0.65)';
-    for (let i = 0; i < 48; i++) {
-      const sx = rand() * 512;
-      const sy = rand() * 125;
-      const sr = 0.6 + rand() * 1.1;
-      ctx.beginPath();
-      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
+  // Organic Copenhagen architectural arch in muted charcoal-walnut
+  ctx.fillStyle = '#2d2824';
+  ctx.beginPath();
+  ctx.arc(118, 145, 58, Math.PI, 0);
+  ctx.lineTo(176, 258);
+  ctx.lineTo(60, 258);
+  ctx.closePath();
+  ctx.fill();
 
-  // Distant Nordic/Saigon riverfront architectural skyline silhouette
-  const skylineColor = isNight ? '#09101d' : isGolden ? 'rgba(94, 78, 72, 0.34)' : 'rgba(130, 142, 152, 0.24)';
-  ctx.fillStyle = skylineColor;
-  let bx = 0;
-  while (bx < 512) {
-    const bw = 18 + Math.floor(rand() * 34);
-    const bh = 28 + Math.floor(rand() * 68);
-    ctx.fillRect(bx, 256 - bh, bw - 3, bh);
-    // Warm distant apartment lights at night
-    if (isNight) {
-      ctx.fillStyle = 'rgba(255, 205, 128, 0.72)';
-      for (let wy = 256 - bh + 6; wy < 248; wy += 9) {
-        for (let wx = bx + 4; wx < bx + bw - 7; wx += 7) {
-          if (rand() > 0.68) {
-            ctx.fillRect(wx, wy, 2.5, 3.5);
-          }
-        }
-      }
-      ctx.fillStyle = skylineColor;
-    }
-    bx += bw;
-  }
+  // Warm accent mineral circle
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.arc(166, 112, 34, 0, Math.PI * 2);
+  ctx.fill();
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-export function createSunbeamGradientTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, 'rgba(255, 214, 152, 0.65)');
-  grad.addColorStop(0.55, 'rgba(255, 198, 126, 0.22)');
-  grad.addColorStop(1, 'rgba(255, 190, 110, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 128, 256);
-
-  // Soft horizontal feather
-  ctx.globalCompositeOperation = 'destination-in';
-  const hGrad = ctx.createLinearGradient(0, 0, 128, 0);
-  hGrad.addColorStop(0, 'rgba(0,0,0,0)');
-  hGrad.addColorStop(0.18, 'rgba(0,0,0,1)');
-  hGrad.addColorStop(0.82, 'rgba(0,0,0,1)');
-  hGrad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = hGrad;
-  ctx.fillRect(0, 0, 128, 256);
+  // Delicate architectural hairline grid ink
+  ctx.strokeStyle = 'rgba(40,34,29,0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(24, 24, 208, 292);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -414,7 +475,7 @@ export function createSunbeamGradientTexture(): THREE.CanvasTexture {
 }
 
 // ---------------------------------------------------------------------------
-// Shared Material Palette Container
+// Shared Material Palette Container (Powered by Wave 11 Procedural PBR Foundry)
 // ---------------------------------------------------------------------------
 
 export interface PenthouseMaterials {
@@ -423,176 +484,351 @@ export interface PenthouseMaterials {
   wood: THREE.MeshStandardMaterial;
   darkWood: THREE.MeshStandardMaterial;
   slatWood: THREE.MeshStandardMaterial;
+  beamWood: THREE.MeshStandardMaterial;
   fabric: THREE.MeshStandardMaterial;
   rug: THREE.MeshStandardMaterial;
   travertine: THREE.MeshStandardMaterial;
+  hearthStone: THREE.MeshStandardMaterial;
   brass: THREE.MeshStandardMaterial;
   blackSteel: THREE.MeshStandardMaterial;
-  glass: THREE.MeshPhysicalMaterial;
+  concretePlinth: THREE.MeshStandardMaterial;
+  glass: THREE.MeshStandardMaterial;
   acousticFelt: THREE.MeshStandardMaterial;
   ceramicCream: THREE.MeshStandardMaterial;
   terracotta: THREE.MeshStandardMaterial;
   sagePillow: THREE.MeshStandardMaterial;
   oatPillow: THREE.MeshStandardMaterial;
   oliveLeaf: THREE.MeshStandardMaterial;
+  fiddleLeaf: THREE.MeshStandardMaterial;
+  pineNeedles: THREE.MeshStandardMaterial;
+  coastalGranite: THREE.MeshStandardMaterial;
   curtain: THREE.MeshStandardMaterial;
   balconyWood: THREE.MeshStandardMaterial;
+  artwork: THREE.MeshStandardMaterial;
+  birchBark: THREE.MeshStandardMaterial;
   textures: ProceduralTextureSet;
   dispose: () => void;
+}
+
+function mapPaletteToWoodPbrPreset(id: PenthouseMaterialPalette['id']): ArchitecturalWoodPreset {
+  if (id === 'smoked-walnut') return 'walnut-slat';
+  if (id === 'japanese-ash') return 'hinoki-cypress';
+  return 'smoked-oak';
 }
 
 export function createPenthouseMaterials(
   palette: PenthouseMaterialPalette,
   fabricHex: string,
-  weaveHex: string
+  weaveHex: string,
+  pkgTheme?: NordicPackage3DTheme
 ): PenthouseMaterials {
   const { diffuse: herringboneDiffuse, bump: herringboneBump } = createHerringboneTextures(palette);
-  const limewashDiffuse = createLimewashPlasterTexture();
-  const travertineDiffuse = createTravertineTexture();
-  const boucleDiffuse = createBoucleTexture(fabricHex, weaveHex);
-  const rugDiffuse = createWoolRugTexture('#ede7dc', '#cfc5b4');
-  const woodGrainDiffuse = createWoodGrainTexture(palette.millworkHex, palette.floorGrainHex);
+  const { diffuse: limewashDiffuse, bump: limewashBump } = createLimewashPlasterTextures(
+    pkgTheme?.wallLimewashHex ?? '#f2ede4'
+  );
+  const { diffuse: boucleDiffuse, bump: boucleBump } = createBoucleTextures(fabricHex, weaveHex);
+  const rugDiffuse = createWoolRugTexture(
+    pkgTheme?.rugBaseHex ?? '#ede7dc',
+    pkgTheme?.rugBorderHex ?? '#cfc5b4'
+  );
+  const artworkDiffuse = createNordicGalleryArtworkTexture(
+    pkgTheme?.accentPillowHex ?? '#6f8470'
+  );
+
+  // Wave 11 Procedural PBR Foundry stacks (256px for crisp fast init on SwiftShader & GPU!)
+  const woodPbr = createArchitecturalWoodPbr({
+    size: 256,
+    preset: mapPaletteToWoodPbrPreset(palette.id),
+    planks: 6,
+    repeatX: 2,
+    repeatY: 2,
+    normalStrength: 2.2,
+  });
+
+  const travertinePbr = createItalianTravertinePbr({
+    size: 256,
+    seed: 108,
+    repeatX: 2,
+    repeatY: 2,
+    normalStrength: 0.62,
+  });
+
+  const brassPbr = createBrushedMetalPbr({
+    size: 256,
+    preset: 'champagne-gold',
+    flutedRibs: 0,
+    repeatX: 2,
+    repeatY: 2,
+    normalStrength: 1.5,
+  });
+
+  const blackSteelPbr = createBrushedMetalPbr({
+    size: 256,
+    preset: 'anodized-obsidian',
+    flutedRibs: 0,
+    repeatX: 2,
+    repeatY: 2,
+    normalStrength: 1.6,
+  });
+
+  const concretePbr = createArchitecturalConcretePbr({
+    size: 256,
+    seed: 214,
+    repeatX: 3,
+    repeatY: 1,
+    normalStrength: 2.0,
+  });
 
   const textures: ProceduralTextureSet = {
     herringboneDiffuse,
     herringboneBump,
     limewashDiffuse,
-    travertineDiffuse,
+    limewashBump,
     boucleDiffuse,
+    boucleBump,
     rugDiffuse,
-    woodGrainDiffuse,
+    artworkDiffuse,
+    woodPbr,
+    travertinePbr,
+    brassPbr,
+    blackSteelPbr,
+    concretePbr,
     dispose: () => {
       herringboneDiffuse.dispose();
       herringboneBump.dispose();
       limewashDiffuse.dispose();
-      travertineDiffuse.dispose();
+      limewashBump.dispose();
       boucleDiffuse.dispose();
+      boucleBump.dispose();
       rugDiffuse.dispose();
-      woodGrainDiffuse.dispose();
+      artworkDiffuse.dispose();
+      woodPbr.dispose();
+      travertinePbr.dispose();
+      brassPbr.dispose();
+      blackSteelPbr.dispose();
+      concretePbr.dispose();
     },
   };
 
+  // Herringbone floor uses our crisp diagonal parquet diffuse + Foundry wood normal/roughness stack
   const floor = new THREE.MeshStandardMaterial({
     map: herringboneDiffuse,
     bumpMap: herringboneBump,
-    bumpScale: 0.012,
-    roughness: 0.56,
+    bumpScale: 0.015,
+    normalMap: woodPbr.normalMap,
+    normalScale: new THREE.Vector2(0.32, 0.32),
+    roughnessMap: woodPbr.roughnessMap,
+    roughness: 0.62,
     metalness: 0.04,
   });
 
   const limewash = new THREE.MeshStandardMaterial({
     map: limewashDiffuse,
-    roughness: 0.9,
+    bumpMap: limewashBump,
+    bumpScale: 0.01,
+    roughness: 0.88,
     metalness: 0.0,
   });
 
   const wood = new THREE.MeshStandardMaterial({
-    map: woodGrainDiffuse,
-    roughness: 0.58,
+    color: new THREE.Color(palette.millworkHex),
+    map: woodPbr.map,
+    normalMap: woodPbr.normalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: woodPbr.roughnessMap,
+    roughness: 0.56,
     metalness: 0.05,
   });
 
   const darkWood = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(palette.floorGrooveHex).multiplyScalar(0.75),
+    color: new THREE.Color(palette.floorGrooveHex).multiplyScalar(0.68),
+    normalMap: woodPbr.normalMap,
+    normalScale: new THREE.Vector2(0.4, 0.4),
     roughness: 0.62,
-    metalness: 0.05,
+    metalness: 0.06,
   });
 
   const slatWood = new THREE.MeshStandardMaterial({
     color: new THREE.Color(palette.slatHex),
-    map: woodGrainDiffuse,
-    roughness: 0.55,
+    map: woodPbr.map,
+    normalMap: woodPbr.normalMap,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughnessMap: woodPbr.roughnessMap,
+    roughness: 0.54,
     metalness: 0.04,
+  });
+
+  const beamWood = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(pkgTheme?.beamTintHex ?? palette.accentWoodHex),
+    map: woodPbr.map,
+    normalMap: woodPbr.normalMap,
+    normalScale: new THREE.Vector2(0.6, 0.6),
+    roughness: 0.64,
+    metalness: 0.03,
   });
 
   const fabric = new THREE.MeshStandardMaterial({
     map: boucleDiffuse,
+    bumpMap: boucleBump,
+    bumpScale: 0.016,
     roughness: 0.92,
     metalness: 0.0,
   });
 
   const rug = new THREE.MeshStandardMaterial({
     map: rugDiffuse,
+    bumpMap: boucleBump,
+    bumpScale: 0.018,
     roughness: 0.96,
     metalness: 0.0,
   });
 
   const travertine = new THREE.MeshStandardMaterial({
-    map: travertineDiffuse,
+    color: new THREE.Color(pkgTheme?.travertineTintHex ?? '#f1eae0'),
+    map: travertinePbr.map,
+    normalMap: travertinePbr.normalMap,
+    normalScale: new THREE.Vector2(0.2, 0.2),
+    roughnessMap: travertinePbr.roughnessMap,
     roughness: 0.44,
-    metalness: 0.04,
+    metalness: 0.03,
+  });
+
+  const hearthStone = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(pkgTheme?.hearthStoneHex ?? '#dfd5c6'),
+    map: travertinePbr.map,
+    normalMap: travertinePbr.normalMap,
+    normalScale: new THREE.Vector2(0.24, 0.24),
+    roughnessMap: travertinePbr.roughnessMap,
+    roughness: 0.54,
+    metalness: 0.03,
   });
 
   const brass = new THREE.MeshStandardMaterial({
-    color: 0xc9a15d,
-    roughness: 0.28,
-    metalness: 0.86,
+    color: new THREE.Color(pkgTheme?.brassTintHex ?? '#d3aa62'),
+    map: brassPbr.map,
+    normalMap: brassPbr.normalMap,
+    normalScale: new THREE.Vector2(0.4, 0.4),
+    roughnessMap: brassPbr.roughnessMap,
+    metalnessMap: brassPbr.metalnessMap,
+    roughness: 0.26,
+    metalness: 0.92,
   });
 
   const blackSteel = new THREE.MeshStandardMaterial({
-    color: 0x1c1d1f,
-    roughness: 0.36,
-    metalness: 0.72,
+    color: new THREE.Color(pkgTheme?.steelTintHex ?? '#212226'),
+    map: blackSteelPbr.map,
+    normalMap: blackSteelPbr.normalMap,
+    normalScale: new THREE.Vector2(0.35, 0.35),
+    roughnessMap: blackSteelPbr.roughnessMap,
+    metalnessMap: blackSteelPbr.metalnessMap,
+    roughness: 0.34,
+    metalness: 0.84,
   });
 
-  const glass = new THREE.MeshPhysicalMaterial({
-    color: 0xdbeaf5,
+  const concretePlinth = new THREE.MeshStandardMaterial({
+    color: 0x3b3835,
+    map: concretePbr.map,
+    normalMap: concretePbr.normalMap,
+    roughnessMap: concretePbr.roughnessMap,
+    roughness: 0.82,
+    metalness: 0.05,
+  });
+
+  const glass = new THREE.MeshStandardMaterial({
+    color: 0xd9ebf8,
     transparent: true,
-    opacity: 0.12,
-    roughness: 0.06,
-    metalness: 0.1,
-    reflectivity: 0.6,
+    opacity: 0.14,
+    roughness: 0.08,
+    metalness: 0.22,
     depthWrite: false,
   });
 
   const acousticFelt = new THREE.MeshStandardMaterial({
-    color: 0x262422,
-    roughness: 0.95,
+    color: 0x242220,
+    roughness: 0.96,
     metalness: 0.0,
   });
 
   const ceramicCream = new THREE.MeshStandardMaterial({
-    color: 0xefe9de,
-    roughness: 0.42,
+    color: 0xf1ebe0,
+    roughness: 0.38,
     metalness: 0.04,
   });
 
   const terracotta = new THREE.MeshStandardMaterial({
-    color: 0xb66c49,
+    color: 0xb56b48,
     roughness: 0.78,
     metalness: 0.02,
   });
 
   const sagePillow = new THREE.MeshStandardMaterial({
-    color: 0x6f8470,
+    color: new THREE.Color(pkgTheme?.accentPillowHex ?? '#6b806c'),
+    bumpMap: boucleBump,
+    bumpScale: 0.012,
     roughness: 0.92,
     metalness: 0.0,
   });
 
   const oatPillow = new THREE.MeshStandardMaterial({
-    color: 0xd8cbb8,
+    color: 0xd9ccba,
+    bumpMap: boucleBump,
+    bumpScale: 0.012,
     roughness: 0.92,
     metalness: 0.0,
   });
 
   const oliveLeaf = new THREE.MeshStandardMaterial({
-    color: 0x687b5e,
-    roughness: 0.84,
+    color: 0x677c5f,
+    roughness: 0.72,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+
+  const fiddleLeaf = new THREE.MeshStandardMaterial({
+    color: 0x5c8252,
+    roughness: 0.44,
+    metalness: 0.03,
+    side: THREE.DoubleSide,
+  });
+
+  const pineNeedles = new THREE.MeshStandardMaterial({
+    color: 0x566c65,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
+  // Smooth aerial-perspective Nordic fjord granite skerries (zero concrete banding!)
+  const coastalGranite = new THREE.MeshStandardMaterial({
+    color: 0x7c8083,
+    roughness: 0.96,
     metalness: 0.0,
   });
 
   const curtain = new THREE.MeshStandardMaterial({
-    color: 0xf4efe6,
+    color: 0xf6f1e8,
     roughness: 0.94,
     transparent: true,
-    opacity: 0.84,
+    opacity: 0.82,
     side: THREE.DoubleSide,
   });
 
   const balconyWood = new THREE.MeshStandardMaterial({
-    color: 0x8f775d,
-    roughness: 0.76,
+    color: 0x8b735a,
+    normalMap: woodPbr.normalMap,
+    roughness: 0.78,
     metalness: 0.02,
+  });
+
+  const artwork = new THREE.MeshStandardMaterial({
+    map: artworkDiffuse,
+    roughness: 0.82,
+    metalness: 0.0,
+  });
+
+  const birchBark = new THREE.MeshStandardMaterial({
+    color: 0xdcd3c5,
+    roughness: 0.86,
+    metalness: 0.0,
   });
 
   const allMaterials = [
@@ -601,11 +837,14 @@ export function createPenthouseMaterials(
     wood,
     darkWood,
     slatWood,
+    beamWood,
     fabric,
     rug,
     travertine,
+    hearthStone,
     brass,
     blackSteel,
+    concretePlinth,
     glass,
     acousticFelt,
     ceramicCream,
@@ -613,8 +852,13 @@ export function createPenthouseMaterials(
     sagePillow,
     oatPillow,
     oliveLeaf,
+    fiddleLeaf,
+    pineNeedles,
+    coastalGranite,
     curtain,
     balconyWood,
+    artwork,
+    birchBark,
   ];
 
   return {
@@ -623,11 +867,14 @@ export function createPenthouseMaterials(
     wood,
     darkWood,
     slatWood,
+    beamWood,
     fabric,
     rug,
     travertine,
+    hearthStone,
     brass,
     blackSteel,
+    concretePlinth,
     glass,
     acousticFelt,
     ceramicCream,
@@ -635,8 +882,13 @@ export function createPenthouseMaterials(
     sagePillow,
     oatPillow,
     oliveLeaf,
+    fiddleLeaf,
+    pineNeedles,
+    coastalGranite,
     curtain,
     balconyWood,
+    artwork,
+    birchBark,
     textures,
     dispose: () => {
       for (const mat of allMaterials) mat.dispose();
@@ -645,17 +897,367 @@ export function createPenthouseMaterials(
   };
 }
 
-function enableShadows(obj: THREE.Object3D, cast = true, receive = true) {
-  obj.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
-      child.castShadow = cast;
-      child.receiveShadow = receive;
-    }
-  });
+/**
+ * Hot-swaps wood, fabric, and Nordic Design Package material textures & tints IN PLACE
+ * (< 20 ms, ZERO geometry rebuild, ZERO GLSL shader recompilation on SwiftShader or GPU!).
+ */
+export function updatePenthouseMaterialsInPlace(
+  mats: PenthouseMaterials,
+  palette: PenthouseMaterialPalette,
+  fabricHex: string,
+  weaveHex: string,
+  pkgTheme?: NordicPackage3DTheme,
+  cutawayWallMat?: THREE.ShaderMaterial
+): void {
+  const { diffuse: nextHerringboneDiff, bump: nextHerringboneBump } =
+    createHerringboneTextures(palette);
+  const { diffuse: nextLimewashDiff, bump: nextLimewashBump } = createLimewashPlasterTextures(
+    pkgTheme?.wallLimewashHex ?? '#f2ede4'
+  );
+  const { diffuse: nextBoucleDiff, bump: nextBoucleBump } = createBoucleTextures(
+    fabricHex,
+    weaveHex
+  );
+  const nextRugDiff = createWoolRugTexture(
+    pkgTheme?.rugBaseHex ?? '#ede7dc',
+    pkgTheme?.rugBorderHex ?? '#cfc5b4'
+  );
+  const nextArtDiff = createNordicGalleryArtworkTexture(pkgTheme?.accentPillowHex ?? '#6f8470');
+
+  // Dispose replaced 2D canvas maps cleanly before attaching new ones
+  mats.textures.herringboneDiffuse.dispose();
+  mats.textures.herringboneBump.dispose();
+  mats.textures.limewashDiffuse.dispose();
+  mats.textures.limewashBump.dispose();
+  mats.textures.boucleDiffuse.dispose();
+  mats.textures.boucleBump.dispose();
+  mats.textures.rugDiffuse.dispose();
+  mats.textures.artworkDiffuse.dispose();
+
+  mats.textures.herringboneDiffuse = nextHerringboneDiff;
+  mats.textures.herringboneBump = nextHerringboneBump;
+  mats.textures.limewashDiffuse = nextLimewashDiff;
+  mats.textures.limewashBump = nextLimewashBump;
+  mats.textures.boucleDiffuse = nextBoucleDiff;
+  mats.textures.boucleBump = nextBoucleBump;
+  mats.textures.rugDiffuse = nextRugDiff;
+  mats.textures.artworkDiffuse = nextArtDiff;
+
+  mats.floor.map = nextHerringboneDiff;
+  mats.floor.bumpMap = nextHerringboneBump;
+  mats.floor.needsUpdate = true;
+
+  mats.limewash.map = nextLimewashDiff;
+  mats.limewash.bumpMap = nextLimewashBump;
+  mats.limewash.needsUpdate = true;
+
+  mats.fabric.map = nextBoucleDiff;
+  mats.fabric.bumpMap = nextBoucleBump;
+  mats.fabric.needsUpdate = true;
+
+  mats.rug.map = nextRugDiff;
+  mats.rug.bumpMap = nextBoucleBump;
+  mats.rug.needsUpdate = true;
+
+  mats.artwork.map = nextArtDiff;
+  mats.artwork.needsUpdate = true;
+
+  mats.wood.color.set(palette.millworkHex);
+  mats.darkWood.color.set(palette.floorGrooveHex).multiplyScalar(0.68);
+  mats.slatWood.color.set(palette.slatHex);
+  mats.beamWood.color.set(pkgTheme?.beamTintHex ?? palette.accentWoodHex);
+  mats.travertine.color.set(pkgTheme?.travertineTintHex ?? '#f1eae0');
+  mats.hearthStone.color.set(pkgTheme?.hearthStoneHex ?? '#dfd5c6');
+  mats.brass.color.set(pkgTheme?.brassTintHex ?? '#d3aa62');
+  mats.blackSteel.color.set(pkgTheme?.steelTintHex ?? '#212226');
+  mats.sagePillow.color.set(pkgTheme?.accentPillowHex ?? '#6b806c');
+  mats.sagePillow.bumpMap = nextBoucleBump;
+  mats.oatPillow.bumpMap = nextBoucleBump;
+
+  if (cutawayWallMat) {
+    (cutawayWallMat.uniforms.uBaseColor?.value as THREE.Color | undefined)?.set(
+      pkgTheme?.wallLimewashHex ?? '#f0eae0'
+    );
+    (cutawayWallMat.uniforms.uRimColor?.value as THREE.Color | undefined)?.set(
+      pkgTheme?.brassTintHex ?? '#d4aa63'
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
-// 2. Sculpted Bespoke 3D Furniture Builders (10 Catalog Items)
+// 2. Sculpted Multi-Leaf Architectural Botanicals (ZERO Lollipop Spheres!)
+// ---------------------------------------------------------------------------
+
+function createLanceolateLeafGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.quadraticCurveTo(0.018, 0.032, 0, 0.072);
+  shape.quadraticCurveTo(-0.018, 0.032, 0, 0);
+  const geo = new THREE.ShapeGeometry(shape, 4);
+  // Subtle organic longitudinal arch along leaf blade
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const bend = Math.sin((y / 0.072) * Math.PI) * 0.008;
+    pos.setZ(i, bend);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createFiddleLeafGeometry(): THREE.BufferGeometry {
+  // Violin-shaped Ficus lyrata sculptural blade
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.bezierCurveTo(0.065, 0.02, 0.055, 0.085, 0.042, 0.12);
+  shape.bezierCurveTo(0.095, 0.165, 0.088, 0.24, 0.0, 0.275);
+  shape.bezierCurveTo(-0.088, 0.24, -0.095, 0.165, -0.042, 0.12);
+  shape.bezierCurveTo(-0.055, 0.085, -0.065, 0.02, 0, 0);
+
+  const geo = new THREE.ShapeGeometry(shape, 6);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const arch = Math.sin((y / 0.275) * Math.PI) * 0.028 - Math.abs(x) * 0.18;
+    pos.setZ(i, arch);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function buildOliveTreePlanter(mats: PenthouseMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const rand = mulberry32(4109);
+
+  // Sculpted terracotta-travertine tapered vessel with lip
+  const potPoints = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.18, 0.0),
+    new THREE.Vector2(0.24, 0.36),
+    new THREE.Vector2(0.255, 0.43),
+    new THREE.Vector2(0.22, 0.44),
+    new THREE.Vector2(0.21, 0.4),
+  ];
+  const pot = new THREE.Mesh(new THREE.LatheGeometry(potPoints, 28), mats.terracotta);
+  g.add(pot);
+
+  const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.04, 18), mats.darkWood);
+  soil.position.set(0, 0.4, 0);
+  g.add(soil);
+
+  // Organic curved gnarled trunk via CatmullRomCurve3 + TubeGeometry
+  const trunkCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.4, 0),
+    new THREE.Vector3(0.03, 0.78, -0.02),
+    new THREE.Vector3(-0.02, 1.15, 0.03),
+    new THREE.Vector3(0.02, 1.48, 0.0),
+  ]);
+  const trunkMesh = new THREE.Mesh(new THREE.TubeGeometry(trunkCurve, 14, 0.026, 8, false), mats.darkWood);
+  g.add(trunkMesh);
+
+  // 5 organic curved secondary branches radiating outward
+  const branchSpecs: THREE.Vector3[][] = [
+    [new THREE.Vector3(0.01, 1.06, 0.02), new THREE.Vector3(-0.18, 1.32, 0.12), new THREE.Vector3(-0.34, 1.54, 0.18)],
+    [new THREE.Vector3(-0.01, 1.18, 0.01), new THREE.Vector3(0.22, 1.4, -0.08), new THREE.Vector3(0.38, 1.66, -0.16)],
+    [new THREE.Vector3(0.0, 1.28, 0.02), new THREE.Vector3(0.08, 1.56, 0.22), new THREE.Vector3(0.16, 1.78, 0.32)],
+    [new THREE.Vector3(0.01, 1.36, 0.0), new THREE.Vector3(-0.2, 1.62, -0.18), new THREE.Vector3(-0.32, 1.84, -0.26)],
+    [new THREE.Vector3(0.02, 1.44, 0.0), new THREE.Vector3(0.06, 1.74, -0.04), new THREE.Vector3(0.04, 1.98, 0.04)],
+  ];
+
+  const tipAnchors: THREE.Vector3[] = [];
+  for (const pts of branchSpecs) {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const branch = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.011, 6, false), mats.darkWood);
+    g.add(branch);
+    tipAnchors.push(curve.getPoint(0.55), curve.getPoint(0.8), curve.getPoint(1.0));
+  }
+
+  // InstancedMesh of 185 individual curved lanceolate olive leaves (1 draw call!)
+  const leafCount = 185;
+  const leafGeo = createLanceolateLeafGeometry();
+  const leafInst = new THREE.InstancedMesh(leafGeo, mats.oliveLeaf, leafCount);
+  const dummy = new THREE.Object3D();
+  const cLight = new THREE.Color('#809677');
+  const cDeep = new THREE.Color('#52684b');
+  const cTmp = new THREE.Color();
+
+  for (let i = 0; i < leafCount; i++) {
+    const anchor = tipAnchors[i % tipAnchors.length]!;
+    const spread = 0.19;
+    const ox = (rand() - 0.5) * spread * 2;
+    const oy = (rand() - 0.38) * spread * 1.4;
+    const oz = (rand() - 0.5) * spread * 2;
+    dummy.position.set(anchor.x + ox, anchor.y + oy, anchor.z + oz);
+    dummy.rotation.set(
+      (rand() - 0.5) * 1.8,
+      rand() * Math.PI * 2,
+      (rand() - 0.5) * 1.4
+    );
+    const s = 0.85 + rand() * 0.65;
+    dummy.scale.set(s, s, s);
+    dummy.updateMatrix();
+    leafInst.setMatrixAt(i, dummy.matrix);
+    cTmp.copy(cDeep).lerp(cLight, rand());
+    leafInst.setColorAt(i, cTmp);
+  }
+  leafInst.instanceMatrix.needsUpdate = true;
+  if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
+  g.add(leafInst);
+
+  enableShadows(g, true, true);
+  soil.castShadow = false;
+  mergeStaticMeshesByMaterial(g);
+  return g;
+}
+
+export function buildFiddleLeafFigPlanter(mats: PenthouseMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const rand = mulberry32(9917);
+
+  // Fluted honed travertine architectural planter
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.42, 24), mats.travertine);
+  pot.position.set(0, 0.21, 0);
+  g.add(pot);
+
+  const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.04, 16), mats.darkWood);
+  soil.position.set(0, 0.39, 0);
+  g.add(soil);
+
+  const stems: THREE.Vector3[][] = [
+    [new THREE.Vector3(0, 0.38, 0), new THREE.Vector3(-0.04, 0.88, 0.03), new THREE.Vector3(-0.08, 1.38, 0.05)],
+    [new THREE.Vector3(0.02, 0.4, -0.02), new THREE.Vector3(0.09, 0.82, -0.06), new THREE.Vector3(0.14, 1.24, -0.08)],
+    [new THREE.Vector3(-0.02, 0.4, 0.02), new THREE.Vector3(-0.09, 0.72, -0.07), new THREE.Vector3(-0.14, 1.05, -0.1)],
+  ];
+
+  const leafSpots: { pos: THREE.Vector3; yaw: number; pitch: number }[] = [];
+  for (const pts of stems) {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const stemMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.014, 7, false), mats.darkWood);
+    g.add(stemMesh);
+
+    const leavesPerStem = 18;
+    for (let k = 0; k < leavesPerStem; k++) {
+      const t = 0.28 + (k / (leavesPerStem - 1)) * 0.72;
+      leafSpots.push({
+        pos: curve.getPoint(t),
+        yaw: k * 2.39996 + rand() * 0.4, // golden-angle phyllotaxis!
+        pitch: 0.45 + (1 - t) * 0.55 + (rand() - 0.5) * 0.2,
+      });
+    }
+  }
+
+  const fiddleGeo = createFiddleLeafGeometry();
+  const leafInst = new THREE.InstancedMesh(fiddleGeo, mats.fiddleLeaf, leafSpots.length);
+  const dummy = new THREE.Object3D();
+  const cYoung = new THREE.Color('#709864');
+  const cMature = new THREE.Color('#3f613d');
+  const cTmp = new THREE.Color();
+
+  for (let i = 0; i < leafSpots.length; i++) {
+    const sp = leafSpots[i]!;
+    dummy.position.copy(sp.pos);
+    dummy.rotation.set(sp.pitch, sp.yaw, (rand() - 0.5) * 0.25);
+    const sc = 0.78 + rand() * 0.42;
+    dummy.scale.set(sc, sc, sc);
+    dummy.updateMatrix();
+    leafInst.setMatrixAt(i, dummy.matrix);
+    cTmp.copy(cMature).lerp(cYoung, rand());
+    leafInst.setColorAt(i, cTmp);
+  }
+  leafInst.instanceMatrix.needsUpdate = true;
+  if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
+  g.add(leafInst);
+
+  enableShadows(g, true, true);
+  soil.castShadow = false;
+  mergeStaticMeshesByMaterial(g);
+  return g;
+}
+
+function buildCoastalNordicPineShoreline(
+  mats: PenthouseMaterials,
+  halfW: number
+): THREE.Group {
+  const shoreGroup = new THREE.Group();
+  const rand = mulberry32(7205);
+
+  // Smooth undulating Nordic granite fjord skerries (ZERO concrete banding!)
+  const ridgeGeo = new THREE.SphereGeometry(4.4, 20, 12);
+  const ridgePositions: [number, number, number, number, number, number][] = [
+    [-halfW - 22.0, -3.15, -10.5, 2.2, 0.52, 2.6],
+    [-halfW - 26.5, -3.05, 2.2, 2.8, 0.62, 3.4],
+    [-halfW - 23.5, -3.15, 13.0, 2.3, 0.5, 2.8],
+    [-halfW - 34.0, -2.55, -16.0, 4.2, 0.92, 4.4],
+    [-halfW - 36.5, -2.4, 10.5, 4.5, 0.98, 4.6],
+  ];
+  for (const [rx, ry, rz, sx, sy, sz] of ridgePositions) {
+    const rock = new THREE.Mesh(ridgeGeo, mats.coastalGranite);
+    rock.position.set(rx, ry, rz);
+    rock.scale.set(sx, sy, sz);
+    rock.rotation.y = rand() * Math.PI;
+    rock.castShadow = false;
+    rock.receiveShadow = false;
+    shoreGroup.add(rock);
+  }
+
+  // Instanced multi-tier Nordic Spruce / Pine trees with distance-blended aerial-perspective mist!
+  const treeCoords: [number, number, number, number][] = [];
+  for (let i = 0; i < 24; i++) {
+    const z = -19.0 + (i / 23) * 38.0 + (rand() - 0.5) * 1.6;
+    const x = -halfW - 21.5 - rand() * 15.5;
+    const hScale = 0.66 + rand() * 0.64;
+    const baseY = -1.65 + (rand() - 0.5) * 0.35;
+    treeCoords.push([x, baseY, z, hScale]);
+  }
+
+  const trunkGeo = new THREE.CylinderGeometry(0.06, 0.12, 2.8, 6);
+  const trunkInst = new THREE.InstancedMesh(trunkGeo, mats.darkWood, treeCoords.length);
+  const boughGeo = new THREE.ConeGeometry(0.68, 1.12, 9);
+  const boughTiers = 5;
+  const boughInst = new THREE.InstancedMesh(boughGeo, mats.pineNeedles, treeCoords.length * boughTiers);
+  trunkInst.castShadow = false;
+  boughInst.castShadow = false;
+  const dummy = new THREE.Object3D();
+  const cPineNear = new THREE.Color('#4d685d');
+  const cPineFarMist = new THREE.Color('#a4a7a2');
+  const cTmp = new THREE.Color();
+
+  let bIdx = 0;
+  for (let i = 0; i < treeCoords.length; i++) {
+    const [tx, ty, tz, s] = treeCoords[i]!;
+    const distFrac = THREE.MathUtils.clamp((-tx - halfW - 20.0) / 18.0, 0, 1);
+    dummy.position.set(tx, ty + 1.4 * s, tz);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(s, s, s);
+    dummy.updateMatrix();
+    trunkInst.setMatrixAt(i, dummy.matrix);
+
+    for (let t = 0; t < boughTiers; t++) {
+      const frac = t / (boughTiers - 1);
+      const radScale = (1.16 - frac * 0.58) * s;
+      const yPos = ty + (1.3 + t * 0.68) * s;
+      dummy.position.set(tx, yPos, tz);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      dummy.scale.set(radScale, (0.92 - frac * 0.14) * s, radScale);
+      dummy.updateMatrix();
+      boughInst.setMatrixAt(bIdx, dummy.matrix);
+      cTmp.copy(cPineNear).lerp(cPineFarMist, Math.min(0.84, distFrac * 0.68 + frac * 0.16 + rand() * 0.08));
+      boughInst.setColorAt(bIdx, cTmp);
+      bIdx += 1;
+    }
+  }
+  trunkInst.instanceMatrix.needsUpdate = true;
+  boughInst.instanceMatrix.needsUpdate = true;
+  if (boughInst.instanceColor) boughInst.instanceColor.needsUpdate = true;
+
+  shoreGroup.add(trunkInst, boughInst);
+  mergeStaticMeshesByMaterial(shoreGroup);
+  return shoreGroup;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Sculpted Bespoke 3D Furniture Builders (10 Catalog Items, Instanced Detail)
 // ---------------------------------------------------------------------------
 
 export interface BuiltFurniture3D {
@@ -666,7 +1268,7 @@ export interface BuiltFurniture3D {
 
 function buildNordicWishboneChair(mats: PenthouseMaterials): THREE.Group {
   const g = new THREE.Group();
-  const legGeo = new THREE.CylinderGeometry(0.014, 0.011, 0.44, 8);
+  const legGeo = new THREE.CylinderGeometry(0.014, 0.01, 0.44, 10);
   const legPositions: [number, number][] = [
     [-0.2, -0.19],
     [0.2, -0.19],
@@ -678,14 +1280,12 @@ function buildNordicWishboneChair(mats: PenthouseMaterials): THREE.Group {
     leg.position.set(lx, 0.22, lz);
     g.add(leg);
   }
-  // Woven cord seat
-  const seat = new THREE.Mesh(new RoundedBoxGeometry(0.45, 0.04, 0.43, 2, 0.012), mats.oatPillow);
+  const seat = new THREE.Mesh(new RoundedBoxGeometry(0.45, 0.042, 0.43, 2, 0.014), mats.oatPillow);
   seat.position.set(0, 0.45, 0);
   g.add(seat);
 
-  // Curved Danish backrest hoop
   const backArc = new THREE.Mesh(
-    new THREE.TorusGeometry(0.22, 0.019, 8, 18, Math.PI),
+    new THREE.TorusGeometry(0.22, 0.019, 10, 22, Math.PI),
     mats.wood
   );
   backArc.rotation.x = Math.PI / 2;
@@ -693,13 +1293,13 @@ function buildNordicWishboneChair(mats: PenthouseMaterials): THREE.Group {
   backArc.position.set(0, 0.72, -0.02);
   g.add(backArc);
 
-  // Rear uprights + wishbone Y-splat
   for (const side of [-0.21, 0.21]) {
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.29, 8), mats.wood);
     post.position.set(side, 0.58, -0.18);
     g.add(post);
   }
-  const splat = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.26, 0.018), mats.wood);
+  // Iconic Hans Wegner Y-wishbone backrest splat
+  const splat = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.26, 0.018), mats.wood);
   splat.position.set(0, 0.58, -0.21);
   g.add(splat);
 
@@ -715,17 +1315,16 @@ export function buildFurniture3D(
 
   switch (catalogId) {
     case 'l-shaped-linen-sofa': {
-      // 2.80 x 1.75 x 0.74m — Sculpted Cream Bouclé / Linen L-Sectional
-      const plinthMain = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.075, 0.92), mats.darkWood);
+      // 2.80 x 1.75 x 0.74m — Sculpted Bouclé / Linen Architectural L-Sectional
+      const plinthMain = new THREE.Mesh(new RoundedBoxGeometry(2.74, 0.08, 0.92, 2, 0.015), mats.darkWood);
       plinthMain.position.set(0, 0.09, -0.4);
       group.add(plinthMain);
 
-      const plinthChaise = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.075, 1.69), mats.darkWood);
+      const plinthChaise = new THREE.Mesh(new RoundedBoxGeometry(1.02, 0.08, 1.69, 2, 0.015), mats.darkWood);
       plinthChaise.position.set(-0.86, 0.09, 0.0);
       group.add(plinthChaise);
 
-      // Tucked solid timber architectural feet
-      const footGeo = new THREE.CylinderGeometry(0.024, 0.018, 0.07, 8);
+      const footGeo = new THREE.CylinderGeometry(0.024, 0.018, 0.07, 10);
       for (const [fx, fz] of [
         [-1.3, -0.78],
         [1.3, -0.78],
@@ -733,42 +1332,39 @@ export function buildFurniture3D(
         [-0.4, 0.78],
         [1.3, 0.0],
       ] as [number, number][]) {
-        const foot = new THREE.Mesh(footGeo, mats.darkWood);
+        const foot = new THREE.Mesh(footGeo, mats.brass);
         foot.position.set(fx, 0.035, fz);
         group.add(foot);
       }
 
-      // Main sculpted seat cushions (3 plush rounded Bouclé blocks)
       const chaiseSeat = new THREE.Mesh(
-        new RoundedBoxGeometry(1.04, 0.24, 1.56, 4, 0.06),
+        new RoundedBoxGeometry(1.04, 0.24, 1.56, 4, 0.065),
         mats.fabric
       );
       chaiseSeat.position.set(-0.85, 0.25, 0.08);
       group.add(chaiseSeat);
 
       const midSeat = new THREE.Mesh(
-        new RoundedBoxGeometry(0.84, 0.24, 0.88, 4, 0.06),
+        new RoundedBoxGeometry(0.84, 0.24, 0.88, 4, 0.065),
         mats.fabric
       );
       midSeat.position.set(0.09, 0.25, -0.26);
       group.add(midSeat);
 
       const rightSeat = new THREE.Mesh(
-        new RoundedBoxGeometry(0.84, 0.24, 0.88, 4, 0.06),
+        new RoundedBoxGeometry(0.84, 0.24, 0.88, 4, 0.065),
         mats.fabric
       );
       rightSeat.position.set(0.94, 0.25, -0.26);
       group.add(rightSeat);
 
-      // Continuous rounded sculptural backrest shell
       const backrest = new THREE.Mesh(
-        new RoundedBoxGeometry(2.78, 0.56, 0.24, 4, 0.065),
+        new RoundedBoxGeometry(2.78, 0.56, 0.24, 4, 0.068),
         mats.fabric
       );
       backrest.position.set(0, 0.44, -0.74);
       group.add(backrest);
 
-      // Left & Right low sculpted rounded armrests
       const armLeft = new THREE.Mesh(
         new RoundedBoxGeometry(0.22, 0.42, 1.08, 4, 0.06),
         mats.fabric
@@ -783,10 +1379,9 @@ export function buildFurniture3D(
       armRight.position.set(1.29, 0.36, -0.37);
       group.add(armRight);
 
-      // 3 plush angled backrest pillows
       for (const px of [-0.82, 0.06, 0.9]) {
         const backPillow = new THREE.Mesh(
-          new RoundedBoxGeometry(0.76, 0.34, 0.16, 4, 0.055),
+          new RoundedBoxGeometry(0.76, 0.34, 0.16, 4, 0.058),
           mats.fabric
         );
         backPillow.position.set(px, 0.52, -0.56);
@@ -794,84 +1389,87 @@ export function buildFurniture3D(
         group.add(backPillow);
       }
 
-      // Curated Nordic accent throw pillows (sage, terracotta, warm oat)
-      const p1 = new THREE.Mesh(
-        new RoundedBoxGeometry(0.38, 0.34, 0.13, 3, 0.05),
-        mats.sagePillow
-      );
+      const p1 = new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.34, 0.13, 3, 0.05), mats.sagePillow);
       p1.position.set(-1.02, 0.5, -0.44);
       p1.rotation.set(-0.22, 0.42, 0.08);
       group.add(p1);
 
-      const p2 = new THREE.Mesh(
-        new RoundedBoxGeometry(0.36, 0.32, 0.12, 3, 0.05),
-        mats.terracotta
-      );
+      const p2 = new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.32, 0.12, 3, 0.05), mats.terracotta);
       p2.position.set(1.02, 0.49, -0.44);
       p2.rotation.set(-0.2, -0.38, -0.06);
       group.add(p2);
 
-      const p3 = new THREE.Mesh(
-        new RoundedBoxGeometry(0.34, 0.28, 0.11, 3, 0.045),
-        mats.oatPillow
-      );
+      const p3 = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.28, 0.11, 3, 0.045), mats.oatPillow);
       p3.position.set(0.32, 0.47, -0.44);
       p3.rotation.set(-0.24, -0.14, 0.05);
       group.add(p3);
 
-      // Soft draped knit throw blanket on chaise end
       const blanket = new THREE.Mesh(
-        new RoundedBoxGeometry(0.68, 0.04, 0.48, 3, 0.018),
+        new RoundedBoxGeometry(0.68, 0.042, 0.48, 3, 0.018),
         mats.oatPillow
       );
       blanket.position.set(-0.85, 0.38, 0.54);
       group.add(blanket);
 
       enableShadows(group, true, true);
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
 
     case 'marble-coffee-table': {
-      // 1.30 x 0.75 x 0.34m — Honed Roman Travertine Monolith
+      // 1.30 x 0.75 x 0.34m — Honed Veined Italian Travertine Monolith Table + Sculpted Styling
       const top = new THREE.Mesh(
-        new RoundedBoxGeometry(1.3, 0.06, 0.75, 4, 0.02),
+        new RoundedBoxGeometry(1.3, 0.065, 0.75, 4, 0.022),
         mats.travertine
       );
       top.position.set(0, 0.31, 0);
       group.add(top);
 
-      // Sculptural crossed architectural timber slab legs
-      const legA = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.28, 0.07), mats.wood);
-      legA.position.set(0, 0.14, 0);
-      group.add(legA);
-      const legB = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.28, 0.54), mats.wood);
-      legB.position.set(0, 0.14, 0);
-      group.add(legB);
+      // Fluted solid travertine cylinder plinth columns (iconic Norm Architects monolith silhouette)
+      for (const lx of [-0.36, 0.36]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.16, 0.28, 24), mats.travertine);
+        col.position.set(lx, 0.14, 0);
+        group.add(col);
+      }
+      const brassRail = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.022, 0.04), mats.brass);
+      brassRail.position.set(0, 0.14, 0);
+      group.add(brassRail);
 
-      // Stacked architectural monographs + stoneware ceramic bowl
-      const book1 = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.028, 0.22), mats.ceramicCream);
-      book1.position.set(-0.3, 0.354, 0.04);
+      // Stacked Copenhagen monographs + ceramic bowl + warm beeswax candle
+      const book1 = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.028, 0.23), mats.ceramicCream);
+      book1.position.set(-0.32, 0.356, 0.05);
       book1.rotation.y = 0.08;
       group.add(book1);
-      const book2 = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.022, 0.18), mats.darkWood);
-      book2.position.set(-0.29, 0.379, 0.03);
-      book2.rotation.y = -0.06;
+      const book2 = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.022, 0.18), mats.darkWood);
+      book2.position.set(-0.31, 0.381, 0.04);
+      book2.rotation.y = -0.07;
       group.add(book2);
 
-      const bowl = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.12, 0.075, 0.065, 20),
-        mats.terracotta
-      );
-      bowl.position.set(0.28, 0.372, -0.06);
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.075, 0.07, 22), mats.terracotta);
+      bowl.position.set(0.26, 0.376, -0.06);
       group.add(bowl);
 
+      // Brass candle holder + beeswax pillar
+      const tray = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.012, 20), mats.brass);
+      tray.position.set(0.02, 0.348, 0.14);
+      group.add(tray);
+      const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.11, 16), mats.ceramicCream);
+      candle.position.set(0.02, 0.405, 0.14);
+      group.add(candle);
+
       enableShadows(group, true, true);
+      book1.castShadow = false;
+      book2.castShadow = false;
+      bowl.castShadow = false;
+      tray.castShadow = false;
+      candle.castShadow = false;
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
 
     case 'lounge-armchair': {
-      // 0.85 x 0.85 x 0.72m — Danish Mid-Century Lounge Accent Chair
-      const legGeo = new THREE.CylinderGeometry(0.02, 0.014, 0.52, 8);
+      // 0.85 x 0.85 x 0.72m — Sculpted Eames / Wegner Bentwood Lounge Chair
+      const legGeo = new THREE.CylinderGeometry(0.02, 0.013, 0.52, 10);
       for (const [lx, lz] of [
         [-0.36, -0.34],
         [0.36, -0.34],
@@ -880,67 +1478,65 @@ export function buildFurniture3D(
       ] as [number, number][]) {
         const leg = new THREE.Mesh(legGeo, mats.wood);
         leg.position.set(lx, 0.26, lz);
+        leg.rotation.z = lx < 0 ? 0.06 : -0.06;
         group.add(leg);
       }
 
-      // Sculpted side armrests
+      // Bentwood curved plywood shell backing
+      const backShell = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.37, 0.35, 0.44, 22, 1, true, Math.PI * 0.72, Math.PI * 0.56),
+        mats.wood
+      );
+      backShell.position.set(0, 0.56, 0.06);
+      backShell.rotation.x = -0.18;
+      group.add(backShell);
+
       for (const sx of [-0.36, 0.36]) {
-        const arm = new THREE.Mesh(
-          new RoundedBoxGeometry(0.06, 0.045, 0.72, 2, 0.015),
-          mats.wood
-        );
+        const arm = new THREE.Mesh(new RoundedBoxGeometry(0.062, 0.046, 0.72, 3, 0.018), mats.wood);
         arm.position.set(sx, 0.53, -0.01);
         group.add(arm);
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.68), mats.wood);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.038, 0.68), mats.wood);
         rail.position.set(sx, 0.26, -0.01);
         group.add(rail);
       }
 
-      // Plush canted seat & backrest cushions
-      const seat = new THREE.Mesh(
-        new RoundedBoxGeometry(0.66, 0.16, 0.66, 4, 0.05),
-        mats.fabric
-      );
+      const seat = new THREE.Mesh(new RoundedBoxGeometry(0.66, 0.16, 0.66, 4, 0.055), mats.fabric);
       seat.position.set(0, 0.34, 0.04);
-      seat.rotation.x = -0.07;
+      seat.rotation.x = -0.08;
       group.add(seat);
 
-      const back = new THREE.Mesh(
-        new RoundedBoxGeometry(0.64, 0.42, 0.16, 4, 0.055),
-        mats.fabric
-      );
-      back.position.set(0, 0.56, -0.24);
-      back.rotation.x = -0.24;
+      const back = new THREE.Mesh(new RoundedBoxGeometry(0.62, 0.4, 0.15, 4, 0.055), mats.fabric);
+      back.position.set(0, 0.56, -0.22);
+      back.rotation.x = -0.22;
       group.add(back);
 
       enableShadows(group, true, true);
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
 
     case 'fluted-credenza': {
-      // 2.00 x 0.48 x 0.68m — Fluted Tambour Timber Credenza
-      const body = new THREE.Mesh(
-        new RoundedBoxGeometry(2.0, 0.48, 0.45, 2, 0.015),
-        mats.wood
-      );
+      // 2.00 x 0.48 x 0.68m — Fluted Tambour Timber Credenza (InstancedMesh for 22 ribs = 1 draw call!)
+      const body = new THREE.Mesh(new RoundedBoxGeometry(2.0, 0.48, 0.45, 2, 0.016), mats.wood);
       body.position.set(0, 0.42, -0.01);
       group.add(body);
 
-      // Honed travertine recessed top plate
-      const topPlate = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.022, 0.42), mats.travertine);
+      const topPlate = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.026, 0.42), mats.travertine);
       topPlate.position.set(0, 0.67, -0.01);
       group.add(topPlate);
 
-      // 22 vertical fluted tambour wood ribs on front facade (+Z)
-      const slatGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.42, 6);
+      const slatGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.42, 8);
+      const slatInst = new THREE.InstancedMesh(slatGeo, mats.slatWood, 22);
+      const dummy = new THREE.Object3D();
       for (let i = 0; i < 22; i++) {
         const sx = -0.92 + (i / 21) * 1.84;
-        const slat = new THREE.Mesh(slatGeo, mats.slatWood);
-        slat.position.set(sx, 0.42, 0.22);
-        group.add(slat);
+        dummy.position.set(sx, 0.42, 0.22);
+        dummy.updateMatrix();
+        slatInst.setMatrixAt(i, dummy.matrix);
       }
+      slatInst.instanceMatrix.needsUpdate = true;
+      group.add(slatInst);
 
-      // Tapered architectural legs
       const legGeo = new THREE.CylinderGeometry(0.02, 0.013, 0.18, 8);
       for (const [lx, lz] of [
         [-0.86, -0.17],
@@ -948,89 +1544,94 @@ export function buildFurniture3D(
         [-0.86, 0.17],
         [0.86, 0.17],
       ] as [number, number][]) {
-        const leg = new THREE.Mesh(legGeo, mats.darkWood);
+        const leg = new THREE.Mesh(legGeo, mats.brass);
         leg.position.set(lx, 0.09, lz);
         group.add(leg);
       }
 
-      // Sculptural ceramic vessel & brass tray styling on credenza top
-      const vase = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.055, 0.085, 0.24, 16),
-        mats.ceramicCream
-      );
-      vase.position.set(-0.56, 0.8, 0);
+      // Sculptural lathe stoneware vessel + brass orb
+      const vasePts = [
+        new THREE.Vector2(0, 0),
+        new THREE.Vector2(0.07, 0),
+        new THREE.Vector2(0.092, 0.11),
+        new THREE.Vector2(0.048, 0.22),
+        new THREE.Vector2(0.058, 0.26),
+      ];
+      const vase = new THREE.Mesh(new THREE.LatheGeometry(vasePts, 20), mats.ceramicCream);
+      vase.position.set(-0.56, 0.68, 0);
       group.add(vase);
 
-      const brassOrb = new THREE.Mesh(new THREE.SphereGeometry(0.065, 16, 12), mats.brass);
-      brassOrb.position.set(0.62, 0.745, 0.02);
+      const brassOrb = new THREE.Mesh(new THREE.SphereGeometry(0.068, 20, 14), mats.brass);
+      brassOrb.position.set(0.62, 0.75, 0.02);
       group.add(brassOrb);
 
       enableShadows(group, true, true);
+      vase.castShadow = false;
+      brassOrb.castShadow = false;
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
 
     case 'architectural-floor-lamp': {
       // 0.45 x 0.45 x 1.62m — Brushed Brass & Glowing 2700K Washi Floor Lamp
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.045, 24), mats.travertine);
-      base.position.set(0, 0.0225, 0);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.048, 24), mats.travertine);
+      base.position.set(0, 0.024, 0);
       group.add(base);
 
-      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 0.05, 14), mats.brass);
-      collar.position.set(0, 0.065, 0);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 0.055, 16), mats.brass);
+      collar.position.set(0, 0.068, 0);
       group.add(collar);
 
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 1.38, 12), mats.brass);
       stem.position.set(0, 0.76, 0);
       group.add(stem);
 
-      // Gentle cantilevered arm
       const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.009, 0.28, 10), mats.brass);
       arm.rotation.z = -Math.PI / 3;
       arm.position.set(0.1, 1.48, 0);
       group.add(arm);
 
-      // Translucent warm Washi paper dome shade
       const floorLampShadeMat = new THREE.MeshStandardMaterial({
         color: 0xfbf4e6,
         emissive: new THREE.Color(0xffb454),
-        emissiveIntensity: 0.25,
-        roughness: 0.72,
+        emissiveIntensity: 0.32,
+        roughness: 0.68,
         metalness: 0.02,
       });
       const shade = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.12, 0.22, 0.24, 24, 1, false),
+        new THREE.CylinderGeometry(0.125, 0.23, 0.25, 26, 1, false),
         floorLampShadeMat
       );
       shade.position.set(0.16, 1.47, 0);
       group.add(shade);
 
-      const brassFinial = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 8), mats.brass);
-      brassFinial.position.set(0.16, 1.6, 0);
+      const brassFinial = new THREE.Mesh(new THREE.SphereGeometry(0.024, 14, 10), mats.brass);
+      brassFinial.position.set(0.16, 1.61, 0);
       group.add(brassFinial);
 
-      // Real warm 2700K point light controlled live by Solar Hygge Night engine
-      const floorLampLight = new THREE.PointLight(0xffb55e, 0.5, 10.5, 1.35);
+      const floorLampLight = new THREE.PointLight(0xffb55e, 0.7, 10.5, 1.35);
       floorLampLight.position.set(0.16, 1.44, 0);
       group.add(floorLampLight);
 
       enableShadows(group, true, true);
+      shade.castShadow = false;
+      brassFinial.castShadow = false;
+      mergeStaticMeshesByMaterial(group);
       return { group, floorLampLight, floorLampShadeMat };
     }
 
     case 'bookshelf-wall': {
-      // 2.40 x 0.38 x 2.25m — Open Architectural Timber Library Divider
+      // 2.40 x 0.38 x 2.25m — Open Architectural Timber Library Divider (Instanced books!)
       const w = 2.4;
       const d = 0.38;
       const h = 2.22;
 
-      // 4 slim vertical timber uprights
       for (const ux of [-w / 2 + 0.02, -0.4, 0.4, w / 2 - 0.02]) {
         const upright = new THREE.Mesh(new THREE.BoxGeometry(0.036, h, d), mats.wood);
         upright.position.set(ux, h / 2, 0);
         group.add(upright);
       }
 
-      // 6 horizontal shelves
       const shelfYs = [0.06, 0.48, 0.9, 1.32, 1.74, 2.18];
       for (const sy of shelfYs) {
         const shelf = new THREE.Mesh(new THREE.BoxGeometry(w, 0.032, d), mats.wood);
@@ -1038,29 +1639,29 @@ export function buildFurniture3D(
         group.add(shelf);
       }
 
-      // Curated Nordic art books & sculptural stoneware vessels on open shelves
       const rand = mulberry32(2026);
-      const bookMats = [mats.ceramicCream, mats.oatPillow, mats.sagePillow, mats.terracotta, mats.darkWood];
+      const bookMatrices: { pos: [number, number, number]; scale: [number, number, number]; color: string }[] = [];
+      const bookColors = ['#efe9de', '#d8cbb8', '#6f8470', '#b66c49', '#4f3a2c'];
+
       for (let s = 1; s < shelfYs.length - 1; s++) {
         const baseY = shelfYs[s]! + 0.016;
         for (const bayX of [-0.78, 0.0, 0.78]) {
-          if (rand() > 0.32) {
+          if (rand() > 0.28) {
             const count = 4 + Math.floor(rand() * 4);
             let cursor = bayX - 0.22;
             for (let b = 0; b < count; b++) {
               const bw = 0.028 + rand() * 0.02;
               const bh = 0.21 + rand() * 0.09;
-              const book = new THREE.Mesh(
-                new THREE.BoxGeometry(bw, bh, 0.22),
-                bookMats[Math.floor(rand() * bookMats.length)]!
-              );
-              book.position.set(cursor + bw / 2, baseY + bh / 2, 0);
-              group.add(book);
+              bookMatrices.push({
+                pos: [cursor + bw / 2, baseY + bh / 2, 0],
+                scale: [bw, bh, 0.22],
+                color: bookColors[Math.floor(rand() * bookColors.length)]!,
+              });
               cursor += bw + 0.008;
             }
           } else {
             const pot = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.055, 0.07, 0.19, 14),
+              new THREE.CylinderGeometry(0.055, 0.07, 0.19, 16),
               rand() > 0.5 ? mats.ceramicCream : mats.terracotta
             );
             pot.position.set(bayX, baseY + 0.095, 0);
@@ -1069,17 +1670,33 @@ export function buildFurniture3D(
         }
       }
 
+      if (bookMatrices.length > 0) {
+        const unitBox = new THREE.BoxGeometry(1, 1, 1);
+        const bookInst = new THREE.InstancedMesh(unitBox, mats.ceramicCream, bookMatrices.length);
+        const dummy = new THREE.Object3D();
+        const col = new THREE.Color();
+        for (let i = 0; i < bookMatrices.length; i++) {
+          const bm = bookMatrices[i]!;
+          dummy.position.set(...bm.pos);
+          dummy.scale.set(...bm.scale);
+          dummy.updateMatrix();
+          bookInst.setMatrixAt(i, dummy.matrix);
+          col.set(bm.color);
+          bookInst.setColorAt(i, col);
+        }
+        bookInst.instanceMatrix.needsUpdate = true;
+        if (bookInst.instanceColor) bookInst.instanceColor.needsUpdate = true;
+        group.add(bookInst);
+      }
+
       enableShadows(group, true, true);
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
 
     case 'boucle-rug': {
-      // 3.00 x 2.20 x 0.014m — Hand-Loomed Wool Bouclé Floor Rug
-      const pad = new THREE.Mesh(
-        new RoundedBoxGeometry(3.0, 0.014, 2.2, 2, 0.006),
-        mats.rug
-      );
-      pad.position.set(0, 0.007, 0);
+      const pad = new THREE.Mesh(new RoundedBoxGeometry(3.0, 0.016, 2.2, 2, 0.007), mats.rug);
+      pad.position.set(0, 0.008, 0);
       pad.castShadow = false;
       pad.receiveShadow = true;
       group.add(pad);
@@ -1087,15 +1704,10 @@ export function buildFurniture3D(
     }
 
     case 'solid-oak-dining-table': {
-      // 2.20 x 1.00 x 0.75m — Smoked Oak Dining Table + 4 Nordic Wishbone Chairs
-      const top = new THREE.Mesh(
-        new RoundedBoxGeometry(2.2, 0.048, 1.0, 3, 0.014),
-        mats.wood
-      );
+      const top = new THREE.Mesh(new RoundedBoxGeometry(2.2, 0.048, 1.0, 3, 0.014), mats.wood);
       top.position.set(0, 0.73, 0);
       group.add(top);
 
-      // Mortise-and-tenon architectural trestle A-legs
       for (const tx of [-0.78, 0.78]) {
         for (const tz of [-0.34, 0.34]) {
           const leg = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.71, 0.065), mats.wood);
@@ -1111,7 +1723,6 @@ export function buildFurniture3D(
       stretcher.position.set(0, 0.24, 0);
       group.add(stretcher);
 
-      // 4 Nordic Wishbone chairs tucked gracefully along both sides
       for (const cx of [-0.52, 0.52]) {
         const northChair = buildNordicWishboneChair(mats);
         northChair.position.set(cx, 0, -0.62);
@@ -1123,20 +1734,17 @@ export function buildFurniture3D(
         group.add(southChair);
       }
 
-      // Minimalist stoneware centerpiece vessel
-      const vessel = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.06, 0.09, 0.22, 16),
-        mats.ceramicCream
-      );
+      const vessel = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.22, 18), mats.ceramicCream);
       vessel.position.set(0, 0.86, 0);
       group.add(vessel);
 
       enableShadows(group, true, true);
+      vessel.castShadow = false;
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
 
     case 'king-platform-bed': {
-      // 2.15 x 2.00 x 0.88m — Floating Kyoto Platform Bed
       const base = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.16, 2.0), mats.wood);
       base.position.set(0, 0.14, 0);
       group.add(base);
@@ -1145,63 +1753,43 @@ export function buildFurniture3D(
       recessedKick.position.set(0, 0.035, 0);
       group.add(recessedKick);
 
-      const headboard = new THREE.Mesh(
-        new RoundedBoxGeometry(2.15, 0.72, 0.12, 3, 0.03),
-        mats.fabric
-      );
+      const headboard = new THREE.Mesh(new RoundedBoxGeometry(2.15, 0.72, 0.12, 3, 0.03), mats.fabric);
       headboard.position.set(0, 0.56, -0.94);
       group.add(headboard);
 
-      const mattress = new THREE.Mesh(
-        new RoundedBoxGeometry(1.92, 0.24, 1.84, 4, 0.05),
-        mats.ceramicCream
-      );
+      const mattress = new THREE.Mesh(new RoundedBoxGeometry(1.92, 0.24, 1.84, 4, 0.05), mats.ceramicCream);
       mattress.position.set(0, 0.34, 0.05);
       group.add(mattress);
 
-      const duvet = new THREE.Mesh(
-        new RoundedBoxGeometry(1.98, 0.14, 1.28, 4, 0.05),
-        mats.fabric
-      );
+      const duvet = new THREE.Mesh(new RoundedBoxGeometry(1.98, 0.14, 1.28, 4, 0.05), mats.fabric);
       duvet.position.set(0, 0.42, 0.34);
       group.add(duvet);
 
-      const endThrow = new THREE.Mesh(
-        new RoundedBoxGeometry(2.0, 0.06, 0.42, 3, 0.025),
-        mats.sagePillow
-      );
+      const endThrow = new THREE.Mesh(new RoundedBoxGeometry(2.0, 0.06, 0.42, 3, 0.025), mats.sagePillow);
       endThrow.position.set(0, 0.48, 0.72);
       group.add(endThrow);
 
       for (const px of [-0.48, 0.48]) {
-        const pillow = new THREE.Mesh(
-          new RoundedBoxGeometry(0.72, 0.16, 0.38, 3, 0.05),
-          mats.oatPillow
-        );
+        const pillow = new THREE.Mesh(new RoundedBoxGeometry(0.72, 0.16, 0.38, 3, 0.05), mats.oatPillow);
         pillow.position.set(px, 0.52, -0.68);
         pillow.rotation.x = 0.2;
         group.add(pillow);
       }
 
       enableShadows(group, true, true);
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
 
     case 'workspace-desk': {
-      // 1.60 x 0.75 x 0.74m — Solid Timber Architect Desk
-      const top = new THREE.Mesh(
-        new RoundedBoxGeometry(1.6, 0.042, 0.75, 2, 0.012),
-        mats.wood
-      );
+      const top = new THREE.Mesh(new RoundedBoxGeometry(1.6, 0.042, 0.75, 2, 0.012), mats.wood);
       top.position.set(0, 0.72, 0);
       group.add(top);
 
-      // Flush saddle-leather desk blotter
       const blotter = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.008, 0.42), mats.darkWood);
       blotter.position.set(-0.1, 0.745, 0.06);
       group.add(blotter);
 
-      // Tapered joinery legs
       const legGeo = new THREE.CylinderGeometry(0.022, 0.015, 0.71, 8);
       for (const [lx, lz] of [
         [-0.72, -0.3],
@@ -1214,7 +1802,6 @@ export function buildFurniture3D(
         group.add(leg);
       }
 
-      // Brushed brass task lamp
       const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.075, 0.02, 16), mats.brass);
       lampBase.position.set(0.54, 0.75, -0.18);
       group.add(lampBase);
@@ -1226,92 +1813,21 @@ export function buildFurniture3D(
       lampHead.position.set(0.46, 1.07, -0.16);
       group.add(lampHead);
 
-      // Tucked wishbone study chair
       const chair = buildNordicWishboneChair(mats);
       chair.position.set(-0.08, 0, 0.48);
       chair.rotation.y = Math.PI;
       group.add(chair);
 
       enableShadows(group, true, true);
+      mergeStaticMeshesByMaterial(group);
       return { group };
     }
   }
 }
 
 // ---------------------------------------------------------------------------
-// 3. Sculpted Penthouse Architecture (Shell, Kitchen Island, Olive Tree, Pendant)
+// 4. Sculpted Kitchen Island + Brushed Brass Dome Luminaires
 // ---------------------------------------------------------------------------
-
-export interface PenthouseShellRefs {
-  shellGroup: THREE.Group;
-  walkthroughEnclosures: THREE.Group;
-  skyMesh: THREE.Mesh;
-  skyMaterial: THREE.MeshBasicMaterial;
-  sunbeamGroup: THREE.Group;
-  sunbeamMat: THREE.MeshBasicMaterial;
-  underCabinetLight: THREE.PointLight;
-  underCabinetLedMat: THREE.MeshStandardMaterial;
-  coveLight: THREE.PointLight;
-  coveLedMat: THREE.MeshStandardMaterial;
-  diningStagingGroup: THREE.Group;
-}
-
-export function buildOliveTreePlanter(mats: PenthouseMaterials): THREE.Group {
-  const g = new THREE.Group();
-
-  // Fluted architectural terracotta-travertine planter pot
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.19, 0.44, 24), mats.terracotta);
-  pot.position.set(0, 0.22, 0);
-  g.add(pot);
-
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.02, 8, 24), mats.terracotta);
-  rim.rotation.x = Math.PI / 2;
-  rim.position.set(0, 0.435, 0);
-  g.add(rim);
-
-  const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.04, 16), mats.darkWood);
-  soil.position.set(0, 0.41, 0);
-  g.add(soil);
-
-  // Organic multi-branch olive trunk
-  const mainTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.036, 0.92, 8), mats.darkWood);
-  mainTrunk.position.set(0, 0.85, 0);
-  mainTrunk.rotation.z = 0.06;
-  g.add(mainTrunk);
-
-  const branches: { pos: [number, number, number]; rot: [number, number, number]; len: number }[] = [
-    { pos: [-0.14, 1.24, 0.08], rot: [0.35, 0, 0.48], len: 0.48 },
-    { pos: [0.16, 1.32, -0.06], rot: [-0.25, 0, -0.44], len: 0.52 },
-    { pos: [0.02, 1.44, 0.12], rot: [0.42, 0, -0.14], len: 0.44 },
-  ];
-  for (const br of branches) {
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.018, br.len, 7), mats.darkWood);
-    mesh.position.set(...br.pos);
-    mesh.rotation.set(...br.rot);
-    g.add(mesh);
-  }
-
-  // Layered airy Scandinavian olive foliage canopy clusters
-  const canopyOffsets: [number, number, number, number][] = [
-    [0.0, 1.72, 0.0, 0.24],
-    [-0.24, 1.54, 0.16, 0.21],
-    [0.26, 1.6, -0.12, 0.22],
-    [0.14, 1.82, 0.14, 0.19],
-    [-0.18, 1.78, -0.16, 0.2],
-    [0.04, 1.52, 0.26, 0.17],
-    [0.24, 1.44, 0.14, 0.16],
-    [-0.28, 1.38, -0.06, 0.16],
-  ];
-  for (const [cx, cy, cz, r] of canopyOffsets) {
-    const cluster = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), mats.oliveLeaf);
-    cluster.position.set(cx, cy, cz);
-    cluster.scale.set(1.12, 0.84, 1.05);
-    g.add(cluster);
-  }
-
-  enableShadows(g, true, true);
-  return g;
-}
 
 export interface KitchenIslandRefs {
   group: THREE.Group;
@@ -1328,29 +1844,25 @@ export function buildKitchenIslandGroup(
   const d = island.depthM;
   const h = 0.9;
 
-  // Recessed dark timber architectural toe-kick plinth
   const plinth = new THREE.Mesh(new THREE.BoxGeometry(w - 0.1, 0.1, d - 0.12), mats.darkWood);
   plinth.position.set(0, 0.05, 0);
   group.add(plinth);
 
-  // Waterfall honed Roman Travertine monolith
-  const body = new THREE.Mesh(new RoundedBoxGeometry(w, h - 0.1, d, 3, 0.015), mats.travertine);
+  const body = new THREE.Mesh(new RoundedBoxGeometry(w, h - 0.1, d, 3, 0.018), mats.travertine);
   body.position.set(0, 0.1 + (h - 0.1) / 2, 0);
+  tagSurface(body, 'kitchen-island');
   group.add(body);
 
-  // Inset warm matte-oak drawer recess along the chef (West) face
   const cabinetInset = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.66, d - 0.16), mats.wood);
   cabinetInset.position.set(-w / 2 + 0.01, 0.48, 0);
   group.add(cabinetInset);
 
-  // Undermount dark stone Sink basin on North half (local z = -d/2 + 0.55 = -0.50)
   const sinkLocalZ = -d / 2 + 0.55;
   const sinkBasin = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.025, 0.58), mats.blackSteel);
   sinkBasin.position.set(-0.04, h + 0.002, sinkLocalZ);
   group.add(sinkBasin);
 
-  // Sculpted Brushed Brass Gooseneck Faucet
-  const faucetStem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.24, 12), mats.brass);
+  const faucetStem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.24, 14), mats.brass);
   faucetStem.position.set(0.24, h + 0.12, sinkLocalZ);
   group.add(faucetStem);
 
@@ -1360,24 +1872,18 @@ export function buildKitchenIslandGroup(
     new THREE.Vector3(0.08, h + 0.34, sinkLocalZ),
     new THREE.Vector3(0.04, h + 0.26, sinkLocalZ),
   ]);
-  const faucetArc = new THREE.Mesh(
-    new THREE.TubeGeometry(faucetCurve, 14, 0.011, 8, false),
-    mats.brass
-  );
+  const faucetArc = new THREE.Mesh(new THREE.TubeGeometry(faucetCurve, 16, 0.011, 10, false), mats.brass);
   group.add(faucetArc);
 
-  // End-grain oak butcher block + ceramic bowl on South prep half
   const board = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.03, 0.32, 2, 0.008), mats.wood);
   board.position.set(0, h + 0.018, 0.34);
   group.add(board);
-  const fruitBowl = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.11, 0.07, 0.07, 18),
-    mats.ceramicCream
-  );
+
+  const fruitBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.07, 0.07, 20), mats.ceramicCream);
   fruitBowl.position.set(0.02, h + 0.04, 0.74);
   group.add(fruitBowl);
 
-  // 3 sculpted Nordic oak & linen bar stools tucked neatly along East (+X) side
+  // 3 sculpted Nordic bar stools
   for (const sz of [-0.62, 0.0, 0.62]) {
     const stool = new THREE.Group();
     const legGeo = new THREE.CylinderGeometry(0.013, 0.01, 0.64, 8);
@@ -1391,164 +1897,258 @@ export function buildKitchenIslandGroup(
       leg.position.set(lx, 0.32, lz);
       stool.add(leg);
     }
-    const footrest = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.008, 6, 16), mats.brass);
+    const footrest = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.008, 8, 18), mats.brass);
     footrest.rotation.x = Math.PI / 2;
     footrest.position.set(0, 0.22, 0);
     stool.add(footrest);
-    const cushion = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.17, 0.16, 0.06, 20),
-      mats.fabric
-    );
+    const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.16, 0.06, 20), mats.fabric);
     cushion.position.set(0, 0.66, 0);
     stool.add(cushion);
     stool.position.set(w / 2 + 0.24, 0, sz);
     group.add(stool);
   }
 
-  // Suspended Brushed Brass Nordic Dome Pendant Lamp floating cleanly over the island!
-  const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 1.05, 8), mats.blackSteel);
-  cord.position.set(0, 2.62, 0.05);
-  group.add(cord);
-
-  const domeGeo = new THREE.SphereGeometry(0.24, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.56);
-  const dome = new THREE.Mesh(domeGeo, mats.brass);
-  dome.position.set(0, 2.02, 0.05);
-  group.add(dome);
-
+  // Twin Brushed Brass Nordic Dome Pendant Luminaires above island!
   const pendantBulbMat = new THREE.MeshStandardMaterial({
     color: 0xfff5e0,
     emissive: new THREE.Color(0xffb454),
-    emissiveIntensity: 0.3,
-    roughness: 0.35,
+    emissiveIntensity: 0.35,
+    roughness: 0.32,
   });
-  const diffuser = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), pendantBulbMat);
-  diffuser.position.set(0, 2.04, 0.05);
-  group.add(diffuser);
 
-  // Real warm 2700K Pendant PointLight
-  const pendantLight = new THREE.PointLight(0xffba66, 0.8, 11.2, 1.35);
+  for (const pz of [-0.46, 0.52]) {
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 1.08, 8), mats.blackSteel);
+    cord.position.set(0, 2.62, pz);
+    cord.castShadow = false;
+    group.add(cord);
+
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.21, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      mats.brass
+    );
+    dome.position.set(0, 2.02, pz);
+    tagSurface(dome, 'pendant');
+    group.add(dome);
+
+    const diffuser = new THREE.Mesh(new THREE.SphereGeometry(0.095, 16, 12), pendantBulbMat);
+    diffuser.position.set(0, 2.04, pz);
+    diffuser.castShadow = false;
+    tagSurface(diffuser, 'pendant');
+    group.add(diffuser);
+  }
+
+  const pendantLight = new THREE.PointLight(0xffba66, 1.1, 12.0, 1.35);
   pendantLight.position.set(0, 1.88, 0.05);
   group.add(pendantLight);
 
   enableShadows(group, true, true);
-  // Prevent cord & diffuser from casting jarring dark overhead blotches
-  cord.castShadow = false;
-  diffuser.castShadow = false;
-
+  // Keep small countertop accents & pendant cords/bulbs out of shadow pass
+  board.castShadow = false;
+  fruitBowl.castShadow = false;
+  sinkBasin.castShadow = false;
+  group.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.material === pendantBulbMat) {
+      child.castShadow = false;
+    }
+  });
+  mergeStaticMeshesByMaterial(group);
   return { group, pendantLight, pendantBulbMat };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Copenhagen Architectural Loft Shell (3 Walls, Vaulted Timber Beams,
+//    Travertine Fireplace Hearth, 5 Custom GLSL Shaders & Fjord Horizon)
+// ---------------------------------------------------------------------------
+
+export interface PenthouseShellRefs {
+  shellGroup: THREE.Group;
+  vaultedCeilingGroup: THREE.Group;
+  cutawayWallMat: THREE.ShaderMaterial;
+  skyMat: THREE.ShaderMaterial;
+  fjordWaterMat: THREE.ShaderMaterial;
+  sunbeamGroup: THREE.Group;
+  sunbeamMat: THREE.ShaderMaterial;
+  fireplaceEmberMat: THREE.ShaderMaterial;
+  fireplaceLight: THREE.PointLight;
+  loungePendantLight: THREE.PointLight;
+  loungePendantBulbMat: THREE.MeshStandardMaterial;
+  underCabinetLight: THREE.PointLight;
+  underCabinetLedMat: THREE.MeshStandardMaterial;
+  coveLight: THREE.PointLight;
+  coveLedMat: THREE.MeshStandardMaterial;
+  diningStagingGroup: THREE.Group;
+  pickableSurfaces: THREE.Object3D[];
 }
 
 export function buildPenthouseShell(
   envelope: PenthouseEnvelope,
-  mats: PenthouseMaterials
+  mats: PenthouseMaterials,
+  pkgTheme?: NordicPackage3DTheme
 ): PenthouseShellRefs {
   const shellGroup = new THREE.Group();
+  const pickableSurfaces: THREE.Object3D[] = [];
   const W = envelope.widthM;
   const D = envelope.depthM;
   const H = envelope.ceilingHeightM;
   const halfW = W / 2;
   const halfD = D / 2;
 
-  // 1. Herringbone Oak Parquet Floor Slab
+  // 1. HERRINGBONE OAK PARQUET FLOOR SLAB
   const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(W, 0.14, D), mats.floor);
   floorMesh.position.set(0, -0.07, 0);
   floorMesh.receiveShadow = true;
   floorMesh.castShadow = false;
+  tagSurface(floorMesh, 'floor');
+  pickableSurfaces.push(floorMesh);
   shellGroup.add(floorMesh);
 
-  // Clean architectural matte concrete sub-plinth skirt underneath floor slab
-  const subPlinth = new THREE.Mesh(
-    new THREE.BoxGeometry(W + 0.28, 0.18, D + 0.28),
-    mats.acousticFelt
-  );
-  subPlinth.position.set(0, -0.17, 0);
+  const subPlinth = new THREE.Mesh(new THREE.BoxGeometry(W + 0.34, 0.22, D + 0.34), mats.concretePlinth);
+  subPlinth.position.set(0, -0.19, 0);
   shellGroup.add(subPlinth);
 
   // 2. NORTH ARCHITECTURAL SPINE WALL (z = -halfD)
-  const northWall = new THREE.Mesh(new THREE.BoxGeometry(W + 0.18, H, 0.18), mats.limewash);
-  northWall.position.set(0, H / 2, -halfD - 0.09);
+  const northWall = new THREE.Mesh(new THREE.BoxGeometry(W + 0.22, H, 0.2), mats.limewash);
+  northWall.position.set(0, H / 2, -halfD - 0.1);
   northWall.receiveShadow = true;
   northWall.castShadow = true;
+  tagSurface(northWall, 'walls');
+  pickableSurfaces.push(northWall);
   shellGroup.add(northWall);
 
-  // Recessed shadow-gap baseboard trim along North wall
   const baseboard = new THREE.Mesh(new THREE.BoxGeometry(W, 0.09, 0.025), mats.darkWood);
   baseboard.position.set(0, 0.045, -halfD + 0.012);
   shellGroup.add(baseboard);
 
-  // 2A. Nordic Oak Acoustic Slatted Feature Wall (Living Left/Center: x = 0.75m .. 4.35m in 2D)
-  const slatStartW = room2DToWorld3D(0.75, 0, envelope).x;
-  const slatEndW = room2DToWorld3D(4.35, 0, envelope).x;
+  // 2A. Acoustic Oak Slatted Feature Wall (38 vertical slats as 1 InstancedMesh!)
+  const slatStartW = room2DToWorld3D(0.55, 0, envelope).x;
+  const slatEndW = room2DToWorld3D(3.55, 0, envelope).x;
   const slatSpan = slatEndW - slatStartW;
   const slatCenterX = (slatStartW + slatEndW) / 2;
 
-  const acousticBack = new THREE.Mesh(
-    new THREE.BoxGeometry(slatSpan, H - 0.18, 0.024),
-    mats.acousticFelt
-  );
-  acousticBack.position.set(slatCenterX, H / 2, -halfD + 0.012);
+  const acousticBack = new THREE.Mesh(new THREE.BoxGeometry(slatSpan, H - 0.18, 0.026), mats.acousticFelt);
+  acousticBack.position.set(slatCenterX, H / 2, -halfD + 0.013);
   acousticBack.receiveShadow = true;
+  tagSurface(acousticBack, 'slat-wall');
+  pickableSurfaces.push(acousticBack);
   shellGroup.add(acousticBack);
 
-  const slatCount = 34;
-  const slatGeo = new THREE.BoxGeometry(0.042, H - 0.18, 0.036);
+  const slatCount = 38;
+  const slatGeo = new THREE.BoxGeometry(0.036, H - 0.18, 0.036);
+  const slatInst = new THREE.InstancedMesh(slatGeo, mats.slatWood, slatCount);
+  const dummy = new THREE.Object3D();
   for (let i = 0; i < slatCount; i++) {
-    const sx = slatStartW + 0.05 + (i / (slatCount - 1)) * (slatSpan - 0.1);
-    const rib = new THREE.Mesh(slatGeo, mats.slatWood);
-    rib.position.set(sx, H / 2, -halfD + 0.038);
-    rib.castShadow = true;
-    rib.receiveShadow = true;
-    shellGroup.add(rib);
+    const sx = slatStartW + 0.04 + (i / (slatCount - 1)) * (slatSpan - 0.08);
+    dummy.position.set(sx, H / 2, -halfD + 0.038);
+    dummy.updateMatrix();
+    slatInst.setMatrixAt(i, dummy.matrix);
   }
+  slatInst.instanceMatrix.needsUpdate = true;
+  slatInst.castShadow = true;
+  slatInst.receiveShadow = true;
+  tagSurface(slatInst, 'slat-wall');
+  pickableSurfaces.push(slatInst);
+  shellGroup.add(slatInst);
 
-  // Linear warm architectural grazing cove light atop the Oak Slat Wall
   const coveLedMat = new THREE.MeshStandardMaterial({
     color: 0xfff0d4,
     emissive: new THREE.Color(0xffb55a),
-    emissiveIntensity: 0.2,
-    roughness: 0.4,
+    emissiveIntensity: 0.28,
+    roughness: 0.35,
   });
   const coveStrip = new THREE.Mesh(new THREE.BoxGeometry(slatSpan, 0.024, 0.03), coveLedMat);
   coveStrip.position.set(slatCenterX, H - 0.09, -halfD + 0.06);
   shellGroup.add(coveStrip);
 
-  const coveLight = new THREE.PointLight(0xffb45c, 0.35, 8.8, 1.38);
+  const coveLight = new THREE.PointLight(0xffb45c, 0.65, 9.5, 1.38);
   coveLight.position.set(slatCenterX, H - 0.42, -halfD + 0.95);
   shellGroup.add(coveLight);
 
-  // Minimalist framed Nordic architectural plaster artwork beside the acoustic slats
-  const artX = room2DToWorld3D(4.92, 0, envelope).x;
-  const artFrame = new THREE.Mesh(new THREE.BoxGeometry(0.84, 1.12, 0.04), mats.wood);
-  artFrame.position.set(artX, 1.65, -halfD + 0.025);
-  artFrame.castShadow = true;
-  shellGroup.add(artFrame);
-  const artCanvas = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.04, 0.046), mats.ceramicCream);
-  artCanvas.position.set(artX, 1.65, -halfD + 0.028);
-  shellGroup.add(artCanvas);
-  const artArch = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.02, 24), mats.oatPillow);
-  artArch.rotation.x = Math.PI / 2;
-  artArch.position.set(artX, 1.68, -halfD + 0.056);
-  shellGroup.add(artArch);
+  // 2B. SCULPTED HONED TRAVERTINE FIREPLACE HEARTH + ANIMATED GLSL EMBER GLOW!
+  const fpX = room2DToWorld3D(4.65, 0, envelope).x;
+  const hearthGroup = new THREE.Group();
+  hearthGroup.position.set(fpX, 0, -halfD + 0.24);
 
-  // 2B. Minimalist Scandinavian Kitchen Back Millwork Wall (North-East: x = W-3.7 .. W-0.15)
-  const kitStart = room2DToWorld3D(W - 3.65, 0, envelope).x;
+  // Full-height carved travertine chimney breast
+  const chimneyBreast = new THREE.Mesh(new RoundedBoxGeometry(1.56, H, 0.46, 3, 0.02), mats.hearthStone);
+  chimneyBreast.position.set(0, H / 2, 0);
+  tagSurface(chimneyBreast, 'fireplace');
+  pickableSurfaces.push(chimneyBreast);
+  hearthGroup.add(chimneyBreast);
+
+  // Low cantilevered stone bench hearth plinth
+  const hearthBench = new THREE.Mesh(new RoundedBoxGeometry(2.04, 0.26, 0.62, 3, 0.018), mats.travertine);
+  hearthBench.position.set(0, 0.13, 0.06);
+  tagSurface(hearthBench, 'fireplace');
+  hearthGroup.add(hearthBench);
+
+  // Recessed black-steel architectural firebox opening
+  const fireboxFrame = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.56, 0.08), mats.blackSteel);
+  fireboxFrame.position.set(0, 0.56, 0.21);
+  hearthGroup.add(fireboxFrame);
+
+  // Stacked white-bark Scandinavian birch firewood logs inside firebox
+  for (let l = 0; l < 4; l++) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.34, 10), mats.birchBark);
+    log.rotation.z = Math.PI / 2 + (l % 2 === 0 ? 0.14 : -0.18);
+    log.rotation.y = (l - 1.5) * 0.28;
+    log.position.set((l - 1.5) * 0.14, 0.35 + (l % 2) * 0.035, 0.22);
+    hearthGroup.add(log);
+  }
+
+  // Custom GLSL Animated Fireplace Ember & Flame Radiance Shader (#1 interior custom shader!)
+  const fireplaceEmberMat = createFireplaceEmberMaterial();
+  const emberPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.44), fireplaceEmberMat);
+  emberPlane.position.set(0, 0.53, 0.258);
+  hearthGroup.add(emberPlane);
+
+  const fireplaceLight = new THREE.PointLight(0xff8e3c, 1.4, 7.5, 1.5);
+  fireplaceLight.position.set(0, 0.62, 0.65);
+  hearthGroup.add(fireplaceLight);
+
+  // Framed Nordic abstract artwork mounted gracefully above the travertine fireplace mantel
+  const artFrame = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.2, 0.045), mats.wood);
+  artFrame.position.set(0, 1.94, 0.245);
+  hearthGroup.add(artFrame);
+  const artCanvas = new THREE.Mesh(new THREE.PlaneGeometry(0.82, 1.1), mats.artwork);
+  artCanvas.position.set(0, 1.94, 0.27);
+  hearthGroup.add(artCanvas);
+
+  enableShadows(hearthGroup, true, true);
+  emberPlane.castShadow = false;
+  artFrame.castShadow = false;
+  artCanvas.castShadow = false;
+  hearthGroup.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.material === mats.birchBark) {
+      child.castShadow = false;
+    }
+  });
+  mergeStaticMeshesByMaterial(hearthGroup);
+  shellGroup.add(hearthGroup);
+
+  // Architectural Multi-Leaf Fiddle-Leaf Fig Planter beside Fireplace & Kitchen Transition
+  const fiddleFig = buildFiddleLeafFigPlanter(mats);
+  const figPos = room2DToWorld3D(5.78, 0.62, envelope);
+  fiddleFig.position.set(figPos.x, 0, figPos.z);
+  shellGroup.add(fiddleFig);
+
+  // 2C. Scandinavian Kitchen Back Millwork Wall (North-East, merged by material)
+  const kitchenMillworkGroup = new THREE.Group();
+  const kitStart = room2DToWorld3D(W - 3.55, 0, envelope).x;
   const kitEnd = room2DToWorld3D(W - 0.14, 0, envelope).x;
   const kitSpan = kitEnd - kitStart;
 
-  // Integrated Matte-Oak Tall Fridge & Pantry Tower (left of kitchen run, centered at fridgePos.x = W - 3.15)
   const fridgeX = room2DToWorld3D(W - 3.15, 0, envelope).x;
   const fridgeTower = new THREE.Mesh(new RoundedBoxGeometry(0.92, 2.55, 0.64, 2, 0.012), mats.wood);
   fridgeTower.position.set(fridgeX, 1.275, -halfD + 0.32);
   fridgeTower.castShadow = true;
   fridgeTower.receiveShadow = true;
-  shellGroup.add(fridgeTower);
+  tagSurface(fridgeTower, 'slat-wall');
+  kitchenMillworkGroup.add(fridgeTower);
 
-  // Subtle vertical brushed-brass fridge door reveal handle
   const fridgeReveal = new THREE.Mesh(new THREE.BoxGeometry(0.018, 2.4, 0.02), mats.brass);
   fridgeReveal.position.set(fridgeX + 0.02, 1.28, -halfD + 0.642);
-  shellGroup.add(fridgeReveal);
+  kitchenMillworkGroup.add(fridgeReveal);
 
-  // Lower Kitchen Base Cabinetry (right of fridge tower to East edge)
   const counterStart = fridgeX + 0.48;
   const counterSpan = Math.max(1.8, kitEnd - counterStart);
   const counterCenterX = counterStart + counterSpan / 2;
@@ -1557,41 +2157,33 @@ export function buildPenthouseShell(
   baseCabs.position.set(counterCenterX, 0.43, -halfD + 0.31);
   baseCabs.castShadow = true;
   baseCabs.receiveShadow = true;
-  shellGroup.add(baseCabs);
+  tagSurface(baseCabs, 'slat-wall');
+  kitchenMillworkGroup.add(baseCabs);
 
-  const counterTop = new THREE.Mesh(
-    new THREE.BoxGeometry(counterSpan + 0.02, 0.045, 0.65),
-    mats.travertine
-  );
+  const counterTop = new THREE.Mesh(new THREE.BoxGeometry(counterSpan + 0.02, 0.045, 0.65), mats.travertine);
   counterTop.position.set(counterCenterX, 0.882, -halfD + 0.325);
   counterTop.receiveShadow = true;
-  shellGroup.add(counterTop);
+  tagSurface(counterTop, 'kitchen-island');
+  kitchenMillworkGroup.add(counterTop);
 
-  // Honed Travertine continuous Backsplash
-  const backsplash = new THREE.Mesh(
-    new THREE.BoxGeometry(counterSpan, 0.68, 0.03),
-    mats.travertine
-  );
+  const backsplash = new THREE.Mesh(new THREE.BoxGeometry(counterSpan, 0.68, 0.03), mats.travertine);
   backsplash.position.set(counterCenterX, 1.24, -halfD + 0.018);
   backsplash.receiveShadow = true;
-  shellGroup.add(backsplash);
+  tagSurface(backsplash, 'kitchen-island');
+  kitchenMillworkGroup.add(backsplash);
 
-  // Upper floating matte-oak wall cabinetry
   const upperCabs = new THREE.Mesh(new THREE.BoxGeometry(counterSpan, 0.96, 0.38), mats.wood);
   upperCabs.position.set(counterCenterX, 2.06, -halfD + 0.19);
   upperCabs.castShadow = true;
   upperCabs.receiveShadow = true;
-  shellGroup.add(upperCabs);
+  tagSurface(upperCabs, 'slat-wall');
+  kitchenMillworkGroup.add(upperCabs);
 
-  // Built-in 4-Zone Induction Cooktop centered at cooktopPos (W - 0.95)
   const cooktopX = room2DToWorld3D(W - 0.95, 0, envelope).x;
-  const cooktopGlass = new THREE.Mesh(
-    new THREE.BoxGeometry(0.76, 0.014, 0.5),
-    mats.blackSteel
-  );
+  const cooktopGlass = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.014, 0.5), mats.blackSteel);
   cooktopGlass.position.set(cooktopX, 0.912, -halfD + 0.34);
-  shellGroup.add(cooktopGlass);
-  // Subtle induction burner rings
+  kitchenMillworkGroup.add(cooktopGlass);
+
   for (const [bx, bz] of [
     [-0.18, -0.1],
     [0.18, -0.1],
@@ -1601,62 +2193,51 @@ export function buildPenthouseShell(
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.072, 20), mats.brass);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(cooktopX + bx, 0.922, -halfD + 0.34 + bz);
-    shellGroup.add(ring);
+    kitchenMillworkGroup.add(ring);
   }
 
-  // Warm 2700K Under-Cabinet LED Strip glowing down onto limestone backsplash & cooktop!
   const underCabinetLedMat = new THREE.MeshStandardMaterial({
     color: 0xfff0d1,
     emissive: new THREE.Color(0xffb454),
-    emissiveIntensity: 0.3,
+    emissiveIntensity: 0.35,
     roughness: 0.3,
   });
-  const ledStrip = new THREE.Mesh(
-    new THREE.BoxGeometry(counterSpan - 0.14, 0.018, 0.032),
-    underCabinetLedMat
-  );
+  const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(counterSpan - 0.14, 0.018, 0.032), underCabinetLedMat);
   ledStrip.position.set(counterCenterX, 1.575, -halfD + 0.32);
-  shellGroup.add(ledStrip);
+  kitchenMillworkGroup.add(ledStrip);
 
-  const underCabinetLight = new THREE.PointLight(0xffb357, 0.4, 5.2, 1.75);
+  const underCabinetLight = new THREE.PointLight(0xffb357, 0.5, 5.5, 1.7);
   underCabinetLight.position.set(counterCenterX, 1.48, -halfD + 0.46);
-  shellGroup.add(underCabinetLight);
+  kitchenMillworkGroup.add(underCabinetLight);
 
-  // Minimalist ceramic canisters along kitchen counter
-  const pitcher = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.045, 0.065, 0.2, 14),
-    mats.ceramicCream
-  );
-  pitcher.position.set(counterStart + 0.34, 1.0, -halfD + 0.24);
-  pitcher.castShadow = true;
-  shellGroup.add(pitcher);
-
-  // Ensure kitSpan is cleanly framed by a subtle architectural top valance
-  const kitchenValance = new THREE.Mesh(
-    new THREE.BoxGeometry(kitSpan, H - 2.55, 0.64),
-    mats.limewash
-  );
+  const kitchenValance = new THREE.Mesh(new THREE.BoxGeometry(kitSpan, H - 2.55, 0.64), mats.limewash);
   kitchenValance.position.set((kitStart + kitEnd) / 2, 2.55 + (H - 2.55) / 2, -halfD + 0.32);
-  shellGroup.add(kitchenValance);
+  kitchenMillworkGroup.add(kitchenValance);
 
-  // 3. PANORAMIC WEST FLOOR-TO-CEILING BLACK-STEEL GLASS FACADE (x = -halfW)
-  // Casts razor-crisp architectural window-mullion sunbeams & shadows across herringbone oak!
-  const headerBeam = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, D + 0.16), mats.blackSteel);
-  headerBeam.position.set(-halfW - 0.05, H - 0.11, 0);
+  mergeStaticMeshesByMaterial(kitchenMillworkGroup);
+  shellGroup.add(kitchenMillworkGroup);
+
+  // 3. PANORAMIC WEST BLACK-STEEL MULLIONED ATELIER WINDOWS + BALCONY (merged by material!)
+  const westFacadeGroup = new THREE.Group();
+
+  const headerBeam = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.24, D + 0.2), mats.blackSteel);
+  headerBeam.position.set(-halfW - 0.05, H - 0.12, 0);
   headerBeam.castShadow = true;
-  shellGroup.add(headerBeam);
+  headerBeam.receiveShadow = true;
+  westFacadeGroup.add(headerBeam);
 
-  const sillBeam = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, D + 0.16), mats.blackSteel);
+  const sillBeam = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, D + 0.2), mats.blackSteel);
   sillBeam.position.set(-halfW - 0.05, 0.06, 0);
   sillBeam.castShadow = true;
-  shellGroup.add(sillBeam);
+  sillBeam.receiveShadow = true;
+  westFacadeGroup.add(sillBeam);
 
   const transomBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.065, D), mats.blackSteel);
   transomBar.position.set(-halfW - 0.04, 2.38, 0);
   transomBar.castShadow = true;
-  shellGroup.add(transomBar);
+  transomBar.receiveShadow = true;
+  westFacadeGroup.add(transomBar);
 
-  // 5 dramatic architectural glass bays separated by 6 slim vertical black-steel mullions
   const bays = 5;
   for (let i = 0; i <= bays; i++) {
     const mz = -halfD + (i / bays) * D;
@@ -1668,137 +2249,234 @@ export function buildPenthouseShell(
     mullion.position.set(-halfW - 0.04, H / 2, mz);
     mullion.castShadow = true;
     mullion.receiveShadow = true;
-    shellGroup.add(mullion);
+    westFacadeGroup.add(mullion);
   }
 
-  // Translucent low-iron architectural glass sheet (castShadow = false so sunlight pours right through!)
   const glassPane = new THREE.Mesh(new THREE.PlaneGeometry(D - 0.16, H - 0.26), mats.glass);
   glassPane.rotation.y = Math.PI / 2;
   glassPane.position.set(-halfW - 0.04, H / 2, 0);
   glassPane.castShadow = false;
-  shellGroup.add(glassPane);
+  westFacadeGroup.add(glassPane);
 
-  // Sheer Belgian Linen floor-to-ceiling curtains neatly gathered at North & South edges of glass wall
+  // Sheer Belgian linen pleated drapes framing North & South sides of panoramic facade
   for (const cz of [-halfD + 0.34, halfD - 0.34]) {
     for (let fold = 0; fold < 4; fold++) {
-      const drape = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.055, 0.065, H - 0.16, 10),
-        mats.curtain
-      );
-      drape.position.set(-halfW + 0.12, H / 2, cz + (fold - 1.5) * 0.09);
-      drape.castShadow = true;
-      shellGroup.add(drape);
+      const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.064, H - 0.16, 10), mats.curtain);
+      drape.position.set(-halfW + 0.14, H / 2, cz + (fold - 1.5) * 0.088);
+      drape.castShadow = false;
+      westFacadeGroup.add(drape);
     }
   }
 
-  // Cantilevered Exterior Penthouse Timber Balcony Deck + Glass Balustrade outside West Facade
-  const balconyDepth = 1.65;
-  const balconyDeck = new THREE.Mesh(
-    new THREE.BoxGeometry(balconyDepth, 0.12, D + 0.3),
-    mats.balconyWood
-  );
+  // Cantilevered Exterior Nordic Timber Balcony + Glass Balustrade
+  const balconyDepth = 1.75;
+  const balconyDeck = new THREE.Mesh(new THREE.BoxGeometry(balconyDepth, 0.12, D + 0.36), mats.balconyWood);
   balconyDeck.position.set(-halfW - balconyDepth / 2 - 0.08, -0.08, 0);
   balconyDeck.receiveShadow = true;
-  shellGroup.add(balconyDeck);
+  westFacadeGroup.add(balconyDeck);
 
-  const railPostGeo = new THREE.BoxGeometry(0.035, 1.05, 0.035);
+  const railPostGeo = new THREE.BoxGeometry(0.036, 1.06, 0.036);
   for (let i = 0; i <= 4; i++) {
     const rz = -halfD + (i / 4) * D;
     const post = new THREE.Mesh(railPostGeo, mats.blackSteel);
     post.position.set(-halfW - balconyDepth, 0.52, rz);
-    shellGroup.add(post);
+    post.castShadow = false;
+    westFacadeGroup.add(post);
   }
-  const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.04, D + 0.12), mats.blackSteel);
-  topRail.position.set(-halfW - balconyDepth, 1.05, 0);
-  shellGroup.add(topRail);
+  const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.042, D + 0.14), mats.blackSteel);
+  topRail.position.set(-halfW - balconyDepth, 1.06, 0);
+  topRail.castShadow = false;
+  westFacadeGroup.add(topRail);
 
   const railGlass = new THREE.Mesh(new THREE.PlaneGeometry(D, 0.96), mats.glass);
   railGlass.rotation.y = Math.PI / 2;
   railGlass.position.set(-halfW - balconyDepth, 0.52, 0);
-  shellGroup.add(railGlass);
+  railGlass.castShadow = false;
+  westFacadeGroup.add(railGlass);
 
-  // Sculpted Olive Tree Planter bathed in direct sunlight beside the panoramic glass facade
+  mergeStaticMeshesByMaterial(westFacadeGroup);
+  shellGroup.add(westFacadeGroup);
+
+  // Sculpted Multi-Leaf Architectural Olive Tree bathed in sunlight beside glass facade
   const oliveTree = buildOliveTreePlanter(mats);
-  const oliveWorld = room2DToWorld3D(0.45, Math.min(D - 0.58, 5.95), envelope);
+  const oliveWorld = room2DToWorld3D(0.55, Math.min(D - 0.65, 5.85), envelope);
   oliveTree.position.set(oliveWorld.x, 0, oliveWorld.z);
   shellGroup.add(oliveTree);
 
-  // 4. Exterior Panoramic Sky & Copenhagen/Saigon Skyline Backdrop outside the West Facade
-  const initialSkyTex = createExteriorSkyTexture('#3b4c73', '#f39b57', false, true);
-  const skyMaterial = new THREE.MeshBasicMaterial({
-    map: initialSkyTex,
-    side: THREE.DoubleSide,
-    fog: false,
+  // 4. EXTERIOR NORDIC SKY DOME (AtmosphericSkyGLSL #2) + COASTAL FJORD WATER (WaterFresnelGLSL #3) + PINE RIDGE
+  const skyMat = createAtmosphericSkyMaterial(0.42);
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(52, 32, 20), skyMat);
+  skyDome.renderOrder = -2;
+  shellGroup.add(skyDome);
+
+  const fjordWaterMat = createWaterFresnelMaterial({
+    waveScale: 0.34,
+    waveSpeed: 0.65,
+    shorelineZ: -halfW - 14.0,
+    shorelineWidth: 2.8,
   });
-  const skyMesh = new THREE.Mesh(new THREE.PlaneGeometry(22, 10.5), skyMaterial);
-  skyMesh.rotation.y = Math.PI / 2;
-  skyMesh.position.set(-halfW - 4.4, 2.8, 0.2);
-  shellGroup.add(skyMesh);
+  const fjordPlane = new THREE.Mesh(new THREE.PlaneGeometry(90, 90, 24, 24), fjordWaterMat);
+  fjordPlane.rotation.x = -Math.PI / 2;
+  fjordPlane.position.set(-halfW - 22, -2.35, 0);
+  shellGroup.add(fjordPlane);
 
-  // 5. Subtle Cutaway Architectural Plinth Curbs on South & East (Isometric Dollhouse frame)
-  const southCurb = new THREE.Mesh(new THREE.BoxGeometry(W + 0.16, 0.14, 0.14), mats.limewash);
-  southCurb.position.set(0, 0.07, halfD + 0.07);
-  southCurb.receiveShadow = true;
-  shellGroup.add(southCurb);
+  const coastalShoreline = buildCoastalNordicPineShoreline(mats, halfW);
+  shellGroup.add(coastalShoreline);
 
-  const eastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, D + 0.16), mats.limewash);
-  eastCurb.position.set(halfW + 0.07, 0.07, 0);
-  eastCurb.receiveShadow = true;
-  shellGroup.add(eastCurb);
+  // 5. ARCHITECTURAL SECTION CUTAWAY SHELL (SectionCutawayGLSL #4) — East & South Walls!
+  // Smoothly slices cleanly with solid charcoal poché fill & brushed-brass bevel cut rim in Dollhouse Cutaway!
+  const cutawayWallMat = createSectionCutawayMaterial({
+    baseColorHex: pkgTheme?.wallLimewashHex ?? '#f0eae0',
+    pocheColorHex: '#242220',
+    rimColorHex: pkgTheme?.brassTintHex ?? '#d4aa63',
+    rimWidth: 0.14,
+    cutHeight: H + 1.0,
+    cutEnabled: false,
+  });
 
-  // 6. Full-Height Walkthrough-Only Ceiling & South/East Enclosures (toggled ON in First-Person POV!)
-  const walkthroughEnclosures = new THREE.Group();
-  const ceiling = new THREE.Mesh(new THREE.BoxGeometry(W + 0.2, 0.12, D + 0.2), mats.limewash);
-  ceiling.position.set(0, H + 0.06, 0);
-  ceiling.receiveShadow = true;
-  walkthroughEnclosures.add(ceiling);
+  const eastWallCutaway = new THREE.Mesh(new THREE.BoxGeometry(0.18, H, D + 0.22), cutawayWallMat);
+  eastWallCutaway.position.set(halfW + 0.09, H / 2, 0);
+  eastWallCutaway.castShadow = true;
+  eastWallCutaway.receiveShadow = true;
+  tagSurface(eastWallCutaway, 'walls');
+  pickableSurfaces.push(eastWallCutaway);
+  shellGroup.add(eastWallCutaway);
 
-  const southFullWall = new THREE.Mesh(new THREE.BoxGeometry(W + 0.18, H, 0.14), mats.limewash);
-  southFullWall.position.set(0, H / 2, halfD + 0.07);
-  walkthroughEnclosures.add(southFullWall);
+  const southWallCutaway = new THREE.Mesh(new THREE.BoxGeometry(W + 0.22, H, 0.18), cutawayWallMat);
+  southWallCutaway.position.set(0, H / 2, halfD + 0.09);
+  southWallCutaway.castShadow = true;
+  southWallCutaway.receiveShadow = true;
+  tagSurface(southWallCutaway, 'walls');
+  pickableSurfaces.push(southWallCutaway);
+  shellGroup.add(southWallCutaway);
 
-  const eastFullWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, H, D + 0.18), mats.limewash);
-  eastFullWall.position.set(halfW + 0.07, H / 2, 0);
-  walkthroughEnclosures.add(eastFullWall);
+  // 6. VAULTED TIMBER-BEAM CEILING + SEALED TRIANGULAR GABLES + LOUNGE BRASS PENDANT (Retracted in Cutaway!)
+  const vaultedCeilingGroup = new THREE.Group();
 
-  // Subtle architectural recessed brass ceiling downlight trim rings in POV
-  for (const dx of [-2.4, 0.0, 2.6]) {
-    for (const dz of [-1.4, 1.4]) {
-      const trim = new THREE.Mesh(new THREE.RingGeometry(0.045, 0.068, 16), mats.brass);
-      trim.rotation.x = Math.PI / 2;
-      trim.position.set(dx, H - 0.005, dz);
-      walkthroughEnclosures.add(trim);
-    }
+  // Gently vaulted Scandinavian plaster roof planes rising to a 3.68m central ridge
+  const ridgeLift = 0.56;
+  const slopeSpan = Math.hypot(W / 2 + 0.24, ridgeLift);
+  const slopeAngle = Math.atan2(ridgeLift, W / 2);
+
+  const westRoof = new THREE.Mesh(new THREE.BoxGeometry(slopeSpan, 0.14, D + 0.44), mats.limewash);
+  westRoof.position.set(-W / 4, H + ridgeLift / 2 + 0.04, 0);
+  westRoof.rotation.z = slopeAngle;
+  westRoof.receiveShadow = true;
+  vaultedCeilingGroup.add(westRoof);
+
+  const eastRoof = new THREE.Mesh(new THREE.BoxGeometry(slopeSpan, 0.14, D + 0.44), mats.limewash);
+  eastRoof.position.set(W / 4, H + ridgeLift / 2 + 0.04, 0);
+  eastRoof.rotation.z = -slopeAngle;
+  eastRoof.receiveShadow = true;
+  vaultedCeilingGroup.add(eastRoof);
+
+  // Solid triangular gable infill walls sealing North & South vaulted roof peaks (ZERO sky leaks!)
+  const gableShape = new THREE.Shape();
+  gableShape.moveTo(-halfW - 0.18, 0);
+  gableShape.lineTo(0, ridgeLift + 0.14);
+  gableShape.lineTo(halfW + 0.18, 0);
+  gableShape.closePath();
+  const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 0.22, bevelEnabled: false });
+
+  const northGable = new THREE.Mesh(gableGeo, mats.limewash);
+  northGable.position.set(0, H - 0.04, -halfD - 0.21);
+  northGable.receiveShadow = true;
+  vaultedCeilingGroup.add(northGable);
+
+  const southGable = new THREE.Mesh(gableGeo.clone(), mats.limewash);
+  southGable.position.set(0, H - 0.04, halfD - 0.01);
+  southGable.receiveShadow = true;
+  vaultedCeilingGroup.add(southGable);
+
+  // Slim West eave soffit fascia trim sealing the window header junction
+  const westEaveFascia = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, D + 0.4), mats.blackSteel);
+  westEaveFascia.position.set(-halfW - 0.06, H + 0.02, 0);
+  vaultedCeilingGroup.add(westEaveFascia);
+
+  // Exposed laminated Scandinavian Oak Collar Beams & Ridge Timber Beam
+  const ridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, D + 0.12), mats.beamWood);
+  ridgeBeam.position.set(0, H + ridgeLift - 0.1, 0);
+  ridgeBeam.castShadow = false;
+  ridgeBeam.receiveShadow = true;
+  vaultedCeilingGroup.add(ridgeBeam);
+
+  const beamCount = 5;
+  for (let i = 0; i < beamCount; i++) {
+    const bz = -halfD + 0.65 + (i / (beamCount - 1)) * (D - 1.3);
+    // Horizontal collar beam tying vaulted loft walls
+    const collar = new THREE.Mesh(new THREE.BoxGeometry(W, 0.16, 0.13), mats.beamWood);
+    collar.position.set(0, H - 0.04, bz);
+    collar.castShadow = false;
+    collar.receiveShadow = true;
+    vaultedCeilingGroup.add(collar);
+
+    // Subtle brass structural tie-plate accent at beam center
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.17, 0.145), mats.brass);
+    plate.position.set(0, H - 0.04, bz);
+    vaultedCeilingGroup.add(plate);
   }
-  walkthroughEnclosures.visible = false;
-  shellGroup.add(walkthroughEnclosures);
 
-  // 7. Volumetric Golden Hour / Dawn Translucent Sunbeam Shafts streaming through the glass bays
-  const sunbeamGroup = new THREE.Group();
-  const sunbeamTex = createSunbeamGradientTexture();
-  const sunbeamMat = new THREE.MeshBasicMaterial({
-    map: sunbeamTex,
-    transparent: true,
-    opacity: 0.2,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
+  // Sculpted Brushed Brass Nordic Multi-Tier Lounge Pendant suspended over living lounge
+  const loungePendantBulbMat = new THREE.MeshStandardMaterial({
+    color: 0xfff6e5,
+    emissive: new THREE.Color(0xffb860),
+    emissiveIntensity: 0.45,
+    roughness: 0.3,
   });
+  const lpX = -halfW * 0.28;
+  const lpZ = -0.18;
+  const lpCord = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 1.05, 8), mats.blackSteel);
+  lpCord.position.set(lpX, H - 0.45, lpZ);
+  vaultedCeilingGroup.add(lpCord);
 
+  // PH5-inspired layered Copenhagen spun-brass pendant shades
+  const upperShade = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.14, 28, 1, true), mats.brass);
+  upperShade.position.set(lpX, H - 0.96, lpZ);
+  tagSurface(upperShade, 'pendant');
+  vaultedCeilingGroup.add(upperShade);
+
+  const lowerShade = new THREE.Mesh(new THREE.ConeGeometry(0.21, 0.09, 24, 1, true), mats.brass);
+  lowerShade.position.set(lpX, H - 1.04, lpZ);
+  tagSurface(lowerShade, 'pendant');
+  vaultedCeilingGroup.add(lowerShade);
+
+  const loungeBulb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 12), loungePendantBulbMat);
+  loungeBulb.position.set(lpX, H - 1.03, lpZ);
+  tagSurface(loungeBulb, 'pendant');
+  vaultedCeilingGroup.add(loungeBulb);
+
+  const loungePendantLight = new THREE.PointLight(0xffbc6b, 1.35, 12.5, 1.35);
+  loungePendantLight.position.set(lpX, H - 1.15, lpZ);
+  // Keep PointLight attached to shellGroup (not vaultedCeilingGroup) so Cutaway never changes NUM_POINT_LIGHTS / triggers GLSL recompile!
+  shellGroup.add(loungePendantLight);
+
+  mergeStaticMeshesByMaterial(vaultedCeilingGroup);
+  vaultedCeilingGroup.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.userData?.surfaceKind === 'pendant') {
+      pickableSurfaces.push(child);
+    }
+  });
+  shellGroup.add(vaultedCeilingGroup);
+
+  // 7. VOLUMETRIC GOLDEN NORDIC SUN-SHAFT BEAMS (VolumetricSunShaftGLSL #5 — merged into 1 draw call!)
+  const sunbeamGroup = new THREE.Group();
+  const sunbeamMat = createNordicSunShaftMaterial();
   for (let i = 0; i < 4; i++) {
-    const bz = -halfD + 1.0 + i * ((D - 2.0) / 3);
-    const beam = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 4.6), sunbeamMat);
-    beam.position.set(-halfW + 1.95, 1.42, bz);
-    beam.rotation.z = -1.06;
-    beam.rotation.y = 0.22;
+    const bz = -halfD + 0.95 + i * ((D - 1.9) / 3);
+    const beam = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 4.9), sunbeamMat);
+    beam.position.set(-halfW + 1.98, 1.48, bz);
+    beam.rotation.z = -1.04;
+    beam.rotation.y = 0.2;
+    beam.renderOrder = 3;
     sunbeamGroup.add(beam);
   }
+  mergeStaticMeshesByMaterial(sunbeamGroup, { allowShaderMaterial: true });
   shellGroup.add(sunbeamGroup);
 
-  // 8. Architectural Dining Pavilion Staging (South-East alcove, auto-hides if user places dining table)
+  // 8. Dining Pavilion Staging (South-East alcove, auto-hides if user places dining table)
   const diningStagingGroup = new THREE.Group();
   const diningTableBuilt = buildFurniture3D('solid-oak-dining-table', mats);
-  const diningCenter = room2DToWorld3D(Math.max(5.85, W - 2.45), Math.max(5.5, D - 1.12), envelope);
+  const diningCenter = room2DToWorld3D(Math.max(5.85, W - 2.45), Math.max(5.45, D - 1.12), envelope);
   diningTableBuilt.group.position.set(diningCenter.x, 0, diningCenter.z);
   diningTableBuilt.group.scale.set(0.86, 1.0, 0.86);
   diningStagingGroup.add(diningTableBuilt.group);
@@ -1806,15 +2484,21 @@ export function buildPenthouseShell(
 
   return {
     shellGroup,
-    walkthroughEnclosures,
-    skyMesh,
-    skyMaterial,
+    vaultedCeilingGroup,
+    cutawayWallMat,
+    skyMat,
+    fjordWaterMat,
     sunbeamGroup,
     sunbeamMat,
+    fireplaceEmberMat,
+    fireplaceLight,
+    loungePendantLight,
+    loungePendantBulbMat,
     underCabinetLight,
     underCabinetLedMat,
     coveLight,
     coveLedMat,
     diningStagingGroup,
+    pickableSurfaces,
   };
 }

@@ -1,5 +1,18 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { detectApiRuntimeMode } from './engines/apiClient';
 import type { FurnitureId } from './engines/catalog';
+import type { GlazingType, LatitudePreset } from './engines/daylightErgonomicsEngine';
+import {
+  buildDefaultComparisonSlots,
+  DEFAULT_NORDIC_PACKAGE_ID,
+  evaluateCircadianEnergy,
+  getNordicPackage,
+  type ArchitecturalSurfaceId,
+  type ConfigurationSnapshot,
+  type MeasurementUnit,
+  type NordicPackageId,
+  type RulerMeasurement,
+} from './engines/designPackages';
 import {
   computeCombinedLeadWeeks,
   DEFAULT_FABRIC_ID,
@@ -14,6 +27,7 @@ import {
   evaluateMaterialSpecification,
   type SurfaceTierSelection,
 } from './engines/materialOptimizerEngine';
+import type { CameraPresetId } from './engines/penthouse3DEngine';
 import {
   buildBomFromPlacedRoom,
   calculateBomSummary,
@@ -35,46 +49,29 @@ import { SECTION_ANCHORS, resolveNordicShortcut } from './engines/studioMotion';
 import { TRANSLATIONS, type Language } from './i18n/translations';
 import type { ClientProposalInfo } from './components/BomCheckoutSection';
 import { Footer } from './components/Footer';
-import { HeroSection } from './components/HeroSection';
-import { Navbar } from './components/Navbar';
+import { Navbar, type WorkbenchDrawerTab } from './components/Navbar';
 import type { SavedRoomDesign } from './components/RoomPlannerSection';
 
-const RoomPlannerSection = lazy(() =>
-  import('./components/RoomPlannerSection').then((m) => ({ default: m.RoomPlannerSection }))
+const Penthouse3DStage = lazy(() =>
+  import('./components/Penthouse3DStage').then((m) => ({ default: m.Penthouse3DStage }))
 );
-const DaylightErgonomicsLab = lazy(() =>
-  import('./components/DaylightErgonomicsLab').then((m) => ({
-    default: m.DaylightErgonomicsLab,
-  }))
+const LoftInspectorRail = lazy(() =>
+  import('./components/LoftInspectorRail').then((m) => ({ default: m.LoftInspectorRail }))
 );
-const MaterialTradeoffLab = lazy(() =>
-  import('./components/MaterialTradeoffLab').then((m) => ({ default: m.MaterialTradeoffLab }))
-);
-const MaterialRenovationSection = lazy(() =>
-  import('./components/MaterialRenovationSection').then((m) => ({
-    default: m.MaterialRenovationSection,
-  }))
-);
-const CollectionSection = lazy(() =>
-  import('./components/CollectionSection').then((m) => ({ default: m.CollectionSection }))
-);
-const BomCheckoutSection = lazy(() =>
-  import('./components/BomCheckoutSection').then((m) => ({ default: m.BomCheckoutSection }))
-);
-const PrintableProposal = lazy(() =>
-  import('./components/PrintableProposal').then((m) => ({ default: m.PrintableProposal }))
+const BelowFoldStudios = lazy(() =>
+  import('./components/BelowFoldStudios').then((m) => ({ default: m.BelowFoldStudios }))
 );
 
 function SectionSuspenseFallback({ label }: { label: string }) {
   return (
     <div
-      className="no-print border-b py-16"
+      className="no-print border-b py-12"
       style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-subtle)' }}
       aria-busy="true"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div
-          className="flex h-44 items-center justify-center rounded-2xl border"
+          className="flex h-36 items-center justify-center rounded-2xl border"
           style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
         >
           <span className="font-mono-tech text-[11px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
@@ -87,7 +84,7 @@ function SectionSuspenseFallback({ label }: { label: string }) {
 }
 
 const STORAGE_KEYS = {
-  workspace: 'nordic_atelier_workspace_v1',
+  workspace: 'nordic_atelier_workspace_v5',
   savedPlans: 'nordic_atelier_saved_plans_v1',
   theme: 'nordic_atelier_theme_v1',
 } as const;
@@ -148,9 +145,10 @@ function loadSavedPlans(): SavedRoomDesign[] {
 
 export function App() {
   const [initialWorkspace] = useState<PersistedWorkspace>(() => loadInitialWorkspace());
+  const [apiMode] = useState(() => detectApiRuntimeMode());
 
   const [lang, setLang] = useState<Language>('en');
-  const [currency, setCurrency] = useState<CurrencyCode>('VND');
+  const [currency, setCurrency] = useState<CurrencyCode>('USD');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEYS.theme);
@@ -160,6 +158,11 @@ export function App() {
     }
   });
 
+  // Persistent A1 Workbench Rail State (NEVER unmounts 3D Loft!)
+  const [activeTab, setActiveTab] = useState<WorkbenchDrawerTab>('inspect');
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(false);
+
+  // Spatial Twin & Interior Materiality State
   const [room, setRoom] = useState<RoomDimensions>(initialWorkspace.room);
   const [items, setItems] = useState<PlacedFurniture[]>(initialWorkspace.items);
   const [woodId, setWoodId] = useState<WoodFinishId>(initialWorkspace.woodId);
@@ -167,18 +170,33 @@ export function App() {
   const [activePresetId, setActivePresetId] = useState<ArchitecturalPreset['id'] | 'custom'>(
     initialWorkspace.activePresetId
   );
+  const [activePackageId, setActivePackageId] = useState<NordicPackageId | 'custom'>(
+    DEFAULT_NORDIC_PACKAGE_ID
+  );
   const [selectedId, setSelectedId] = useState<string | null>(
     initialWorkspace.items[1]?.instanceId ?? initialWorkspace.items[0]?.instanceId ?? null
   );
+  const [selectedSurface, setSelectedSurface] = useState<ArchitecturalSurfaceId | null>(null);
   const [savedDesigns, setSavedDesigns] = useState<SavedRoomDesign[]>(() => loadSavedPlans());
 
-  // Lighting & Material Finish Cost/Carbon Tradeoff Optimizer state
+  // 3D Lighting, Camera, Cutaway & Circadian Energy State
+  const [solarHour, setSolarHour] = useState<number>(16.5); // 16:30 Golden Hygge Arrival
+  const [cameraMode, setCameraMode] = useState<CameraPresetId>('living-lounge');
+  const [cutawayHeightM, setCutawayHeightM] = useState<number>(1.35);
+  const [kelvin, setKelvin] = useState<number>(DEFAULT_KELVIN);
+  const [glazingType, setGlazingType] = useState<GlazingType>('triple-nordic-argon');
+  const [latitudePreset, setLatitudePreset] = useState<LatitudePreset>('copenhagen');
+
+  // 2-Point Meter/Feet Measurement Ruler State (Synced 3D <-> 2D CAD)
+  const [rulerMode, setRulerMode] = useState<boolean>(false);
+  const [measurementUnit, setMeasurementUnit] = useState<MeasurementUnit>('metric');
+  const [measurements, setMeasurements] = useState<RulerMeasurement[]>([]);
+
+  // Architectural Surface Tiers & BOM Cart
   const [surfaceSelection, setSurfaceSelection] = useState<SurfaceTierSelection>(
     DEFAULT_SURFACE_SELECTION
   );
-  const [kelvin, setKelvin] = useState<number>(DEFAULT_KELVIN);
   const [includeSurfacesInBom, setIncludeSurfacesInBom] = useState<boolean>(true);
-
   const [bomCart, setBomCart] = useState<BomCartEntry[]>(() =>
     buildBomFromPlacedRoom(
       initialWorkspace.items,
@@ -186,21 +204,29 @@ export function App() {
       initialWorkspace.fabricId
     )
   );
+  const [comparisonSlots, setComparisonSlots] = useState<ConfigurationSnapshot[]>(() =>
+    buildDefaultComparisonSlots(
+      initialWorkspace.items,
+      initialWorkspace.room.widthM * initialWorkspace.room.depthM
+    )
+  );
+
+  // Bespoke Order / Escrow & Print State
   const [paymentMode, setPaymentMode] = useState<'deposit' | 'full'>('deposit');
   const [stagePaused, setStagePaused] = useState<boolean>(false);
   const [cameraResetSignal, setCameraResetSignal] = useState<number>(0);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [proposalCode] = useState<string>('NA-2026-09');
+  const [reservationId, setReservationId] = useState<string | null>(null);
   const [clientInfo, setClientInfo] = useState<ClientProposalInfo>({
     clientName: 'Nguyen Minh Khang',
     clientContact: '+84 931 467 024 · khang@atelier-residence.vn',
-    projectAddress: 'Thao Dien Riverside Penthouse, Thu Duc City, HCMC',
+    projectAddress: 'Bredgade Penthouse & Thao Dien Atelier Residence',
     handoverQuarter: 'Q2 2027',
   });
 
   const t = TRANSLATIONS[lang];
 
-  // Sync data-theme attribute & persist theme
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.lang = lang;
@@ -211,23 +237,15 @@ export function App() {
     }
   }, [theme, lang]);
 
-  // Persist active 2D floorplan workspace
   useEffect(() => {
     try {
-      const payload: PersistedWorkspace = {
-        room,
-        items,
-        woodId,
-        fabricId,
-        activePresetId,
-      };
+      const payload: PersistedWorkspace = { room, items, woodId, fabricId, activePresetId };
       window.localStorage.setItem(STORAGE_KEYS.workspace, JSON.stringify(payload));
     } catch {
       // Ignore storage quota errors
     }
   }, [room, items, woodId, fabricId, activePresetId]);
 
-  // Persist saved design slots
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.savedPlans, JSON.stringify(savedDesigns));
@@ -235,6 +253,11 @@ export function App() {
       // Ignore storage quota errors
     }
   }, [savedDesigns]);
+
+  // Keep BOM cart automatically synchronized when room items, wood, or fabric mutate live in 3D!
+  useEffect(() => {
+    setBomCart(buildBomFromPlacedRoom(items, woodId, fabricId));
+  }, [items, woodId, fabricId]);
 
   const metrics = useMemo(() => analyzeRoomLayout(room, items), [room, items]);
   const bomSummary = useMemo(() => calculateBomSummary(bomCart), [bomCart]);
@@ -251,15 +274,78 @@ export function App() {
     () => calculateTurnkeyCombinedSummary(bomSummary, activeSurfaceForBoq, furnitureLeadWeeks),
     [bomSummary, activeSurfaceForBoq, furnitureLeadWeeks]
   );
+  const circadian = useMemo(
+    () =>
+      evaluateCircadianEnergy({
+        solarHour,
+        kelvin,
+        roomAreaM2: metrics.areaM2,
+        glazingType,
+        windowToWallRatioPct: 58,
+        latitudePreset,
+      }),
+    [solarHour, kelvin, metrics.areaM2, glazingType, latitudePreset]
+  );
 
   const activeProjectTitle = useMemo(() => {
-    if (activePresetId === 'custom') {
-      return lang === 'vi' ? 'Phương Án Nội Thất May Đo' : 'Custom Bespoke Residence';
+    if (activePackageId !== 'custom') {
+      const pkg = getNordicPackage(activePackageId);
+      return lang === 'vi' ? `Copenhagen Loft · ${pkg.nameVi}` : `Copenhagen Loft · ${pkg.nameEn}`;
     }
-    const found = ARCHITECTURAL_PRESETS.find((p) => p.id === activePresetId);
-    if (!found) return 'Nordic Atelier Residence';
-    return lang === 'vi' ? found.nameVi : found.nameEn;
-  }, [activePresetId, lang]);
+    return lang === 'vi' ? 'Phương Án Nội Thất May Đo' : 'Custom Bespoke Residence';
+  }, [activePackageId, lang]);
+
+  const handleSelectWood = (nextWood: WoodFinishId) => {
+    setWoodId(nextWood);
+    setActivePackageId('custom');
+  };
+
+  const handleSelectFabric = (nextFabric: FabricFinishId) => {
+    setFabricId(nextFabric);
+    setActivePackageId('custom');
+  };
+
+  const handleChangeSurfaceSelection = (nextSel: SurfaceTierSelection) => {
+    setSurfaceSelection(nextSel);
+    setActivePackageId('custom');
+  };
+
+  const handleApplyPackage = (pkgId: NordicPackageId) => {
+    const pkg = getNordicPackage(pkgId);
+    setActivePackageId(pkg.id);
+    setWoodId(pkg.woodId);
+    setFabricId(pkg.fabricId);
+    setSurfaceSelection({ ...pkg.surfaces });
+    setSolarHour(pkg.defaultSolarHour);
+    setKelvin(pkg.defaultKelvin);
+    setGlazingType(pkg.glazingType);
+  };
+
+  const handlePinCurrentToSlot = (slotIndex: number) => {
+    const labelSuffix =
+      activePackageId === 'custom'
+        ? `Custom ${woodId.split('-')[0]}`
+        : getNordicPackage(activePackageId).nameEn;
+    const snap: ConfigurationSnapshot = {
+      id: `pin-${Date.now().toString(36)}`,
+      labelEn: labelSuffix,
+      labelVi: labelSuffix,
+      packageId: activePackageId,
+      roomAreaM2: metrics.areaM2,
+      woodId,
+      fabricId,
+      surfaces: { ...surfaceSelection },
+      items: items.map((it) => ({ ...it })),
+    };
+    setComparisonSlots((prev) => prev.map((s, idx) => (idx === slotIndex ? snap : s)));
+  };
+
+  const handleApplyComparisonSlot = (slot: ConfigurationSnapshot) => {
+    setWoodId(slot.woodId);
+    setFabricId(slot.fabricId);
+    setSurfaceSelection({ ...slot.surfaces });
+    setActivePackageId(slot.packageId);
+  };
 
   const handleChangeRoom = (nextDims: RoomDimensions) => {
     const safe = clampRoomDimensions(nextDims);
@@ -281,7 +367,6 @@ export function App() {
     setFabricId(preset.defaultFabricId);
     setActivePresetId(preset.id);
     setSelectedId(clonedItems[1]?.instanceId ?? clonedItems[0]?.instanceId ?? null);
-    setBomCart(buildBomFromPlacedRoom(clonedItems, preset.defaultWoodId, preset.defaultFabricId));
   };
 
   const handlePlaceFurniture = (catalogId: FurnitureId) => {
@@ -295,12 +380,13 @@ export function App() {
     };
     setItems((prev) => [...prev, created]);
     setSelectedId(created.instanceId);
+    setSelectedSurface(null);
     setActivePresetId('custom');
   };
 
   const handlePlaceFromCollection = (catalogId: FurnitureId) => {
     handlePlaceFurniture(catalogId);
-    document.getElementById('planner')?.scrollIntoView({ behavior: 'smooth' });
+    document.getElementById('loft-stage')?.scrollIntoView({ behavior: 'smooth' });
   };
 
   const handleSaveDesign = (name: string) => {
@@ -362,22 +448,21 @@ export function App() {
     window.print();
   };
 
-  // Wave 9 VIP Pro Studio Keyboard Shortcuts (1-6 sections, Space play/pause, R/Shift+R reset camera, L EN/VI, ? legend)
+  const handleSelectWorkbenchTab = (tab: WorkbenchDrawerTab) => {
+    setActiveTab(tab);
+    setRailCollapsed(false);
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const action = resolveNordicShortcut(e, Boolean(selectedId));
       if (!action) return;
-
       switch (action.type) {
         case 'jump_section': {
           const anchor = SECTION_ANCHORS[action.index];
           if (anchor) {
             e.preventDefault();
-            const targetEl = document.getElementById(anchor);
-            const reduced =
-              typeof window !== 'undefined' &&
-              window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-            targetEl?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+            document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
           break;
         }
@@ -387,6 +472,8 @@ export function App() {
           break;
         case 'reset_camera':
           e.preventDefault();
+          setCameraMode('living-lounge');
+          setSolarHour(16.5);
           setCameraResetSignal((n) => n + 1);
           break;
         case 'toggle_locale':
@@ -399,6 +486,7 @@ export function App() {
           break;
         case 'close_overlays':
           setShortcutsOpen(false);
+          setRulerMode(false);
           break;
       }
     };
@@ -413,26 +501,143 @@ export function App() {
         lang={lang}
         onToggleLang={() => setLang((prev) => (prev === 'en' ? 'vi' : 'en'))}
         currency={currency}
-        onToggleCurrency={() => setCurrency((prev) => (prev === 'VND' ? 'USD' : 'VND'))}
+        onChangeCurrency={setCurrency}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         bomUnits={bomSummary.totalUnits}
+        apiMode={apiMode}
+        activeTab={activeTab}
+        onSelectTab={handleSelectWorkbenchTab}
         onPrintProposal={handlePrintProposal}
         onToggleShortcutsHelp={() => setShortcutsOpen((v) => !v)}
         shortcutsOpen={shortcutsOpen}
       />
 
       <main>
-        <HeroSection
-          t={t}
-          lang={lang}
-          woodId={woodId}
-          fabricId={fabricId}
-          metrics={metrics}
-        />
+        {/* PERSISTENT FULL-BLEED 3D COPENHAGEN LOFT HERO + COLLAPSIBLE FROSTED INSPECTOR RAIL */}
+        <section
+          id="loft-stage"
+          className="no-print relative flex w-full flex-col border-b lg:h-[calc(100vh-56px)] lg:min-h-[680px] lg:max-h-[920px] lg:flex-row"
+          style={{ borderColor: 'var(--border)', backgroundColor: '#141210' }}
+        >
+          {/* Persistent Primary 3D WebGL Spatial Twin (>= 75% width x >= 680px height at 1440x900, y = 56px, NEVER unmounts!) */}
+          <div className="relative h-[500px] w-full shrink-0 sm:h-[600px] lg:h-full lg:min-w-0 lg:flex-1">
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#141210] text-[#e7dec9]">
+                  <span className="font-mono-tech text-[11px] uppercase tracking-[0.2em]">
+                    {lang === 'vi'
+                      ? 'Đang khởi tạo Copenhagen Architectural Loft 3D...'
+                      : 'Initializing Copenhagen Architectural Loft 3D...'}
+                  </span>
+                </div>
+              }
+            >
+              <Penthouse3DStage
+                lang={lang}
+                room={room}
+                items={items}
+                onChangeItems={handleChangeItems}
+                selectedId={selectedId}
+                onSelectId={(id) => {
+                  setSelectedId(id);
+                  if (id) {
+                    setSelectedSurface(null);
+                    setActiveTab('inspect');
+                  }
+                }}
+                selectedSurface={selectedSurface}
+                onSelectSurface={(surf) => {
+                  setSelectedSurface(surf);
+                  if (surf) {
+                    setSelectedId(null);
+                    setActiveTab('inspect');
+                  }
+                }}
+                woodId={woodId}
+                fabricId={fabricId}
+                activePackageId={activePackageId}
+                solarHour={solarHour}
+                onChangeSolarHour={setSolarHour}
+                kelvin={kelvin}
+                cameraMode={cameraMode}
+                onChangeCameraMode={setCameraMode}
+                cutawayHeightM={cutawayHeightM}
+                onChangeCutawayHeightM={setCutawayHeightM}
+                metrics={metrics}
+                rulerMode={rulerMode}
+                onToggleRulerMode={() => setRulerMode((v) => !v)}
+                measurementUnit={measurementUnit}
+                measurements={measurements}
+                onAddMeasurement={(m) => setMeasurements((prev) => [...prev, m])}
+                isPaused={stagePaused}
+                resetSignal={cameraResetSignal}
+              />
+            </Suspense>
+          </div>
 
-        <Suspense fallback={<SectionSuspenseFallback label="3D Penthouse Studio & 2D CAD" />}>
-          <RoomPlannerSection
+          {/* Collapsible High-Contrast Frosted Workbench Inspector Rail */}
+          <Suspense fallback={null}>
+            <LoftInspectorRail
+              lang={lang}
+              currency={currency}
+              apiMode={apiMode}
+              activeTab={activeTab}
+              onChangeTab={setActiveTab}
+              collapsed={railCollapsed}
+              onToggleCollapse={() => setRailCollapsed((c) => !c)}
+              room={room}
+              items={items}
+              onChangeItems={handleChangeItems}
+              selectedId={selectedId}
+              onSelectId={setSelectedId}
+              selectedSurface={selectedSurface}
+              onSelectSurface={setSelectedSurface}
+              woodId={woodId}
+              onSelectWood={handleSelectWood}
+              fabricId={fabricId}
+              onSelectFabric={handleSelectFabric}
+              surfaceSelection={surfaceSelection}
+              onChangeSurfaceSelection={handleChangeSurfaceSelection}
+              activePackageId={activePackageId}
+              onApplyPackage={handleApplyPackage}
+              solarHour={solarHour}
+              onChangeSolarHour={setSolarHour}
+              kelvin={kelvin}
+              onChangeKelvin={setKelvin}
+              glazingType={glazingType}
+              onChangeGlazingType={setGlazingType}
+              latitudePreset={latitudePreset}
+              onChangeLatitudePreset={setLatitudePreset}
+              circadian={circadian}
+              metrics={metrics}
+              bomSummary={bomSummary}
+              surfaceEval={surfaceEval}
+              turnkeySummary={turnkeySummary}
+              comparisonSlots={comparisonSlots}
+              onPinCurrentToSlot={handlePinCurrentToSlot}
+              onApplyComparisonSlot={handleApplyComparisonSlot}
+              rulerMode={rulerMode}
+              onToggleRulerMode={() => setRulerMode((v) => !v)}
+              measurementUnit={measurementUnit}
+              onChangeMeasurementUnit={setMeasurementUnit}
+              measurements={measurements}
+              onAddMeasurement={(m) => setMeasurements((prev) => [...prev, m])}
+              onClearMeasurements={() => setMeasurements([])}
+              proposalCode={proposalCode}
+              projectTitle={activeProjectTitle}
+              clientInfo={clientInfo}
+              onChangeClientInfo={setClientInfo}
+              reservationId={reservationId}
+              onReservationConfirmed={setReservationId}
+              onPrintProposal={handlePrintProposal}
+            />
+          </Suspense>
+        </section>
+
+        {/* CONSOLIDATED BELOW-FOLD STUDIOS (Single lazy chunk — zero T=0 TCP burst!) */}
+        <Suspense fallback={<SectionSuspenseFallback label="Architectural CAD, Comparator & Turnkey BOQ Studios" />}>
+          <BelowFoldStudios
             t={t}
             lang={lang}
             currency={currency}
@@ -445,8 +650,8 @@ export function App() {
             activePresetId={activePresetId}
             onLoadPreset={handleLoadPreset}
             onPlaceFurniture={handlePlaceFurniture}
+            onPlaceFromCollection={handlePlaceFromCollection}
             woodId={woodId}
-            onSelectWood={setWoodId}
             fabricId={fabricId}
             metrics={metrics}
             savedDesigns={savedDesigns}
@@ -454,78 +659,34 @@ export function App() {
             onLoadSavedDesign={handleLoadSavedDesign}
             onDeleteSavedDesign={handleDeleteSavedDesign}
             onSyncRoomToBom={handleSyncRoomToBom}
-            stagePaused={stagePaused}
-            onToggleStagePause={() => setStagePaused((p) => !p)}
-            cameraResetSignal={cameraResetSignal}
-          />
-        </Suspense>
-
-        <div className="studio-cv-auto">
-        <Suspense fallback={<SectionSuspenseFallback label="Daylight, NKBA & Sabine Acoustics Studio" />}>
-          <DaylightErgonomicsLab t={t} lang={lang} activeRoom={room} />
-        </Suspense>
-        </div>
-
-        <div className="studio-cv-auto">
-        <Suspense fallback={<SectionSuspenseFallback label="Cost & Carbon Tradeoff Lab" />}>
-          <MaterialTradeoffLab
-            t={t}
-            lang={lang}
-            currency={currency}
-            roomAreaM2={metrics.areaM2}
-            selection={surfaceSelection}
-            onChangeSelection={setSurfaceSelection}
-            evaluation={surfaceEval}
+            solarHour={solarHour}
+            rulerMode={rulerMode}
+            onToggleRulerMode={() => setRulerMode((v) => !v)}
+            measurementUnit={measurementUnit}
+            onChangeMeasurementUnit={setMeasurementUnit}
+            measurements={measurements}
+            onAddMeasurement={(m) => setMeasurements((prev) => [...prev, m])}
+            onClearMeasurements={() => setMeasurements([])}
+            activePackageId={activePackageId}
+            onApplyPackage={handleApplyPackage}
+            comparisonSlots={comparisonSlots}
+            onPinCurrentToSlot={handlePinCurrentToSlot}
+            onApplyComparisonSlot={handleApplyComparisonSlot}
+            surfaceSelection={surfaceSelection}
+            onChangeSurfaceSelection={handleChangeSurfaceSelection}
+            surfaceEval={surfaceEval}
+            activeSurfaceForBoq={activeSurfaceForBoq}
             kelvin={kelvin}
             onChangeKelvin={setKelvin}
-            includeInBoq={includeSurfacesInBom}
-            onToggleIncludeInBoq={() => setIncludeSurfacesInBom((prev) => !prev)}
-          />
-        </Suspense>
-        </div>
-
-        <div className="studio-cv-auto">
-        <Suspense fallback={<SectionSuspenseFallback label="Material Swatch & Renovation Studio" />}>
-          <MaterialRenovationSection
-            t={t}
-            lang={lang}
-            currency={currency}
-            woodId={woodId}
-            onSelectWood={setWoodId}
-            fabricId={fabricId}
-            onSelectFabric={setFabricId}
-          />
-        </Suspense>
-        </div>
-
-        <div className="studio-cv-auto">
-        <Suspense fallback={<SectionSuspenseFallback label="Bespoke Furniture Collection" />}>
-          <CollectionSection
-            t={t}
-            lang={lang}
-            currency={currency}
-            woodId={woodId}
-            fabricId={fabricId}
-            onPlaceOnPlan={handlePlaceFromCollection}
+            includeSurfacesInBom={includeSurfacesInBom}
+            onToggleIncludeSurfacesInBom={() => setIncludeSurfacesInBom((prev) => !prev)}
             onAddToBom={handleAddToBom}
-          />
-        </Suspense>
-        </div>
-
-        <div className="studio-cv-auto">
-        <Suspense fallback={<SectionSuspenseFallback label="Turnkey BOQ & VietQR Settlement" />}>
-          <BomCheckoutSection
-            t={t}
-            lang={lang}
-            currency={currency}
             proposalCode={proposalCode}
-            projectTitle={activeProjectTitle}
+            activeProjectTitle={activeProjectTitle}
             bomSummary={bomSummary}
             turnkeySummary={turnkeySummary}
-            surfaceEval={activeSurfaceForBoq}
-            onUpdateQty={handleUpdateBomQty}
-            onRemoveLine={handleRemoveBomLine}
-            onSyncFromRoom={handleSyncRoomToBom}
+            onUpdateBomQty={handleUpdateBomQty}
+            onRemoveBomLine={handleRemoveBomLine}
             onPrintProposal={handlePrintProposal}
             clientInfo={clientInfo}
             onChangeClientInfo={setClientInfo}
@@ -533,7 +694,6 @@ export function App() {
             onChangePaymentMode={setPaymentMode}
           />
         </Suspense>
-        </div>
       </main>
 
       <Footer t={t} />
@@ -569,7 +729,7 @@ export function App() {
           <div className="space-y-1.5 text-xs">
             {[
               ['1 - 6', lang === 'vi' ? 'Cuộn nhanh tới từng phân khu' : 'Jump to Studio Sections'],
-              ['Space', lang === 'vi' ? 'Tạm dừng / Chạy 3D Penthouse' : 'Pause / Resume 3D Stage'],
+              ['Space', lang === 'vi' ? 'Tạm dừng / Chạy 3D Loft' : 'Pause / Resume 3D Stage'],
               ['R / Shift+R', lang === 'vi' ? 'Xoay nội thất / Đặt lại camera 3D' : 'Rotate Item / Reset 3D Camera'],
               ['WASD', lang === 'vi' ? 'Di chuyển góc nhìn POV 3D' : 'Walkthrough POV Movement'],
               ['L', lang === 'vi' ? 'Đổi ngôn ngữ EN / VI' : 'Toggle EN / VI Language'],
@@ -592,26 +752,6 @@ export function App() {
           </div>
         </aside>
       )}
-
-      <Suspense fallback={null}>
-        <PrintableProposal
-          t={t}
-          lang={lang}
-          currency={currency}
-          proposalCode={proposalCode}
-          projectTitle={activeProjectTitle}
-          room={room}
-          items={items}
-          metrics={metrics}
-          woodId={woodId}
-          fabricId={fabricId}
-          bomSummary={bomSummary}
-          turnkeySummary={turnkeySummary}
-          surfaceEval={activeSurfaceForBoq}
-          clientInfo={clientInfo}
-          paymentMode={paymentMode}
-        />
-      </Suspense>
     </div>
   );
 }

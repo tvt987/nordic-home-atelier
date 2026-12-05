@@ -20,14 +20,27 @@ export default defineConfig({
           if (normalized.includes('/node_modules/three/')) {
             return 'three';
           }
-          if (normalized.includes('/node_modules/qrcode/')) {
-            return 'qrcode';
+          if (
+            normalized.includes('/src/graphics/') ||
+            normalized.includes('/src/components/Penthouse3DStage') ||
+            normalized.includes('/src/components/penthouse3DBuilders')
+          ) {
+            return 'graphics-aaa';
           }
-          if (normalized.includes('/src/engines/daylightErgonomicsEngine')) {
-            return 'daylight-engine';
-          }
-          if (normalized.includes('/src/engines/')) {
-            return 'engines';
+          if (
+            normalized.includes('/node_modules/qrcode/') ||
+            normalized.includes('/src/engines/') ||
+            normalized.includes('/src/components/LoftInspectorRail') ||
+            normalized.includes('/src/components/BelowFoldStudios') ||
+            normalized.includes('/src/components/RoomPlannerSection') ||
+            normalized.includes('/src/components/DesignComparatorSection') ||
+            normalized.includes('/src/components/DaylightErgonomicsLab') ||
+            normalized.includes('/src/components/MaterialTradeoffLab') ||
+            normalized.includes('/src/components/BomCheckoutSection') ||
+            normalized.includes('/src/components/CollectionSection') ||
+            normalized.includes('/src/components/PrintableProposal')
+          ) {
+            return 'workbench-deep';
           }
           return undefined;
         },

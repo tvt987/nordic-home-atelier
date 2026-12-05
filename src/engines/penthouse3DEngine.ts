@@ -23,7 +23,15 @@ import {
 // ---------------------------------------------------------------------------
 
 export type SolarMoodId = 'dawn' | 'daylight' | 'golden-hour' | 'hygge-night';
-export type CameraPresetId = 'isometric' | 'walkthrough' | 'kitchen';
+export type CameraPresetId =
+  | 'living-lounge'
+  | 'kitchen-island'
+  | 'dollhouse-cutaway'
+  | 'window-daylight-pov'
+  | 'evening-hygge'
+  | 'isometric'
+  | 'walkthrough'
+  | 'kitchen';
 export type PenthousePaletteId = WoodFinishId;
 
 export interface SolarMoodPreset {
@@ -797,31 +805,51 @@ export function getCameraPresetPose(
   const halfW = envelope.widthM / 2;
   const halfD = envelope.depthM / 2;
 
-  if (preset === 'walkthrough') {
+  if (preset === 'walkthrough' || preset === 'window-daylight-pov') {
     // Eye-level (1.62m) Architectural Digest vantage inside the open lounge looking diagonally
     // across the Bouclé L-Sofa, Travertine Coffee Table, Olive Tree, Sunlit Panoramic Glass Wall & Oak Slats
     return {
-      position: [round2(halfW * 0.24), WALKTHROUGH_EYE_HEIGHT_M, round2(halfD - 0.85)],
-      target: [round2(-halfW * 0.34), 1.18, round2(-halfD * 0.35)],
-      fov: 58,
+      position: [round2(halfW * 0.28), WALKTHROUGH_EYE_HEIGHT_M, round2(halfD - 0.85)],
+      target: [round2(-halfW * 0.42), 1.18, round2(-halfD * 0.32)],
+      fov: 56,
     };
   }
 
-  if (preset === 'kitchen') {
-    // Architectural elevated framing unobstructed from East-South-East showing the full Limestone
-    // Kitchen Island, all 3 glowing NKBA Work-Triangle floor lasers, Fridge Tower & Living Lounge
+  if (preset === 'living-lounge') {
+    // Signature Copenhagen Architectural Loft Interior Hero Framing:
+    // Immersive 3-wall + vaulted timber beam residence looking across L-sofa, honed travertine table,
+    // hearth fireplace, Fiddle-Leaf Fig & Olive tree, and tall mullioned coastal fjord atelier windows!
     return {
-      position: [round2(halfW + 1.85), 5.85, round2(halfD + 3.15)],
-      target: [round2(halfW - 2.35), 0.45, round2(-halfD + 2.25)],
+      position: [round2(halfW * 0.62), 2.18, round2(halfD - 0.48)],
+      target: [round2(-halfW * 0.28), 1.14, round2(-halfD * 0.26)],
+      fov: 48,
+    };
+  }
+
+  if (preset === 'evening-hygge') {
+    // Warm architectural interior perspective highlighting fireplace hearth glow, brushed brass pendants,
+    // oak slat cove illumination, and twilight coastal fjord horizon through the mullioned facade
+    return {
+      position: [round2(halfW * 0.42), 1.92, round2(halfD - 0.56)],
+      target: [round2(-halfW * 0.12), 1.05, round2(-halfD * 0.42)],
+      fov: 50,
+    };
+  }
+
+  if (preset === 'kitchen' || preset === 'kitchen-island') {
+    // Architectural framing highlighting waterfall Roman Travertine Kitchen Island, brushed brass
+    // pendant domes, oak bar stools, matte oak millwork & live NKBA work-triangle lasers
+    return {
+      position: [round2(halfW + 1.45), 4.65, round2(halfD + 2.65)],
+      target: [round2(halfW - 2.25), 0.72, round2(-halfD + 2.15)],
       fov: 44,
     };
   }
 
-  // Default: ISOMETRIC DOLLHOUSE — iconic 3/4 Scandinavian architectural perspective
-  // Framing full 9.6m x 6.8m open-plan penthouse from panoramic sunlit West window wall to Kitchen Island
+  // 'dollhouse-cutaway' & legacy 'isometric': iconic 3/4 Scandinavian architectural section cutaway
   return {
-    position: [round2(halfW + 4.45), 8.25, round2(halfD + 6.25)],
-    target: [0.05, 0.32, -0.15],
+    position: [round2(halfW + 4.25), 7.85, round2(halfD + 5.95)],
+    target: [0.05, 0.38, -0.15],
     fov: 38,
   };
 }

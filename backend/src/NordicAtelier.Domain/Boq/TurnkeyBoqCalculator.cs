@@ -21,6 +21,12 @@ public sealed class TurnkeyBoqCalculator
     public static long ConvertVndToUsd(long amountVnd) =>
         (long)Math.Round(amountVnd / (double)AtelierCatalog.VndPerUsd, MidpointRounding.AwayFromZero);
 
+    public static long ConvertVndToEur(long amountVnd) =>
+        (long)Math.Round(amountVnd / (double)AtelierCatalog.VndPerEur, MidpointRounding.AwayFromZero);
+
+    public static long ConvertVndToDkk(long amountVnd) =>
+        (long)Math.Round(amountVnd / (double)AtelierCatalog.VndPerDkk, MidpointRounding.AwayFromZero);
+
     public (BoqCalculationResult? Result, IReadOnlyList<string> Errors) Calculate(BoqCalculationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -149,7 +155,11 @@ public sealed class TurnkeyBoqCalculator
             TotalEmbodiedCarbonKgCo2e: totalCarbon,
             LeadTimeCriticalPathWeeks: criticalPathWeeks,
             AverageSurfaceDurability: surfaceEval.DurabilityRating,
-            BudgetAutoFit: autoFit
+            BudgetAutoFit: autoFit,
+            GrandTotalEur: ConvertVndToEur(grandTotalVnd),
+            GrandTotalDkk: ConvertVndToDkk(grandTotalVnd),
+            DepositEur: ConvertVndToEur(depositVnd),
+            DepositDkk: ConvertVndToDkk(depositVnd)
         );
 
         return (result, errors);

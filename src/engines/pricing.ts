@@ -8,9 +8,13 @@ import {
 } from './materials';
 import type { PlacedFurniture } from './roomPlanner';
 
-export type CurrencyCode = 'VND' | 'USD';
+export type CurrencyCode = 'VND' | 'USD' | 'EUR' | 'DKK';
+
+export const CURRENCY_CODES: readonly CurrencyCode[] = ['USD', 'EUR', 'VND', 'DKK'] as const;
 
 export const VND_PER_USD = 25_400;
+export const VND_PER_EUR = 27_600;
+export const VND_PER_DKK = 3_700;
 export const INSTALLATION_RATE = 0.06; // 6% architectural white-glove installation
 export const VAT_RATE = 0.08; // 8% Vietnam architectural VAT
 export const DEPOSIT_RATE = 0.3; // 30% bespoke joinery deposit
@@ -63,6 +67,21 @@ export function roundVndTo100k(amount: number): number {
 
 export function convertVndToUsd(amountVnd: number): number {
   return Math.round(amountVnd / VND_PER_USD);
+}
+
+export function convertVndToEur(amountVnd: number): number {
+  return Math.round(amountVnd / VND_PER_EUR);
+}
+
+export function convertVndToDkk(amountVnd: number): number {
+  return Math.round(amountVnd / VND_PER_DKK);
+}
+
+export function convertVndToCurrency(amountVnd: number, currency: CurrencyCode): number {
+  if (currency === 'USD') return convertVndToUsd(amountVnd);
+  if (currency === 'EUR') return convertVndToEur(amountVnd);
+  if (currency === 'DKK') return convertVndToDkk(amountVnd);
+  return Math.round(amountVnd);
 }
 
 export function computeUnitPriceVnd(
@@ -165,12 +184,22 @@ export function calculateBomSummary(entries: readonly BomCartEntry[]): BomSummar
 }
 
 export function formatCurrency(amountVnd: number, currency: CurrencyCode, lang: 'en' | 'vi'): string {
+  const sign = amountVnd < 0 ? '-' : '';
+  const absVnd = Math.abs(amountVnd);
   if (currency === 'USD') {
-    const usd = convertVndToUsd(amountVnd);
-    return `$${usd.toLocaleString('en-US')}`;
+    const usd = convertVndToUsd(absVnd);
+    return `${sign}$${usd.toLocaleString('en-US')}`;
   }
-  const formatted = Math.round(amountVnd).toLocaleString(lang === 'vi' ? 'vi-VN' : 'en-US');
-  return `${formatted} VNĐ`;
+  if (currency === 'EUR') {
+    const eur = convertVndToEur(absVnd);
+    return `${sign}€${eur.toLocaleString('en-US')}`;
+  }
+  if (currency === 'DKK') {
+    const dkk = convertVndToDkk(absVnd);
+    return `${sign}${dkk.toLocaleString('en-US')} kr`;
+  }
+  const formatted = Math.round(absVnd).toLocaleString(lang === 'vi' ? 'vi-VN' : 'en-US');
+  return `${sign}${formatted} VNĐ`;
 }
 
 function escapeCsvCell(value: string | number): string {

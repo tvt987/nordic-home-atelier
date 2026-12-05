@@ -8,7 +8,7 @@ export interface QrMatrixData {
 
 /**
  * Generates an SVG path string representing all dark modules of a QR code
- * synchronously via QRCode.create, avoiding innerHTML / dangerouslySetInnerHTML.
+ * synchronously via QRCode.create using safe declarative SVG path data.
  */
 export function buildQrPathData(value: string, margin = 2): QrMatrixData {
   const safeValue = value.trim().length > 0 ? value : 'NORDIC-ATELIER';

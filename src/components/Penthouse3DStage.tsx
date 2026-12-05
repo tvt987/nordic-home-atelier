@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { getFurnitureById } from '../engines/catalog';
+import {
+  computeRulerMeasurement,
+  formatRulerLength,
+  getArchitecturalSurface,
+  getNordicPackage,
+  type ArchitecturalSurfaceId,
+  type MeasurementUnit,
+  type NordicPackageId,
+  type RulerMeasurement,
+  type RulerPoint2D,
+} from '../engines/designPackages';
 import { getFabricFinish, type FabricFinishId, type WoodFinishId } from '../engines/materials';
 import {
   clampKitchenIsland,
@@ -9,36 +20,40 @@ import {
   computePenthouseNkbaAnalysis,
   computeSolarLightingState,
   computeWalkthroughLookTarget,
-  DEFAULT_SOLAR_HOUR,
   getCameraPresetPose,
   getDefaultKitchenIsland,
   getWalkthroughWaypoints,
+  kelvinToHex,
   MAX_SOLAR_HOUR,
   MIN_SOLAR_HOUR,
   PENTHOUSE_MATERIAL_PALETTES,
   resolve3DFurnitureDrag,
   room2DToWorld3D,
-  SOLAR_MOOD_PRESETS,
   WALKTHROUGH_EYE_HEIGHT_M,
   world3DToRoom2D,
   type CameraPresetId,
   type KitchenIslandState,
-  type PenthousePaletteId,
   type WalkthroughWaypoint,
 } from '../engines/penthouse3DEngine';
 import {
-  computeDampFactor,
-  createFpsTelemetryTracker,
-  formatFpsTelemetry,
-  shouldRunRafLoop,
-} from '../engines/studioMotion';
-import {
-  getEffectiveSize,
   getItemBoundingBox,
   type PlacedFurniture,
   type RoomDimensions,
   type RoomMetrics,
 } from '../engines/roomPlanner';
+import {
+  AtelierSoftboxPMREM,
+  dampValue,
+  dampVector3,
+  evaluateDiurnalAtmosphere,
+  MeasurementRulerTool,
+  SectionPlaneController,
+  SkyDiurnalPMREM,
+  StudioStageRuntime,
+  updateSkyUniforms,
+  updateWaterUniforms,
+  type ProjectedMeasurement,
+} from '../graphics';
 import type { Language } from '../i18n/translations';
 import {
   AlertTriangleIcon,
@@ -52,8 +67,8 @@ import {
   buildFurniture3D,
   buildKitchenIslandGroup,
   buildPenthouseShell,
-  createExteriorSkyTexture,
   createPenthouseMaterials,
+  updatePenthouseMaterialsInPlace,
   type KitchenIslandRefs,
   type PenthouseMaterials,
   type PenthouseShellRefs,
@@ -66,12 +81,25 @@ export interface Penthouse3DStageProps {
   onChangeItems: (nextItems: PlacedFurniture[]) => void;
   selectedId: string | null;
   onSelectId: (id: string | null) => void;
+  selectedSurface: ArchitecturalSurfaceId | null;
+  onSelectSurface: (surface: ArchitecturalSurfaceId | null) => void;
   woodId: WoodFinishId;
-  onSelectWood: (woodId: WoodFinishId) => void;
   fabricId: FabricFinishId;
+  activePackageId: NordicPackageId | 'custom';
+  solarHour: number;
+  onChangeSolarHour: (hour: number) => void;
+  kelvin: number;
+  cameraMode: CameraPresetId;
+  onChangeCameraMode: (mode: CameraPresetId) => void;
+  cutawayHeightM: number;
+  onChangeCutawayHeightM: (h: number) => void;
   metrics: RoomMetrics;
+  rulerMode: boolean;
+  onToggleRulerMode: () => void;
+  measurementUnit: MeasurementUnit;
+  measurements: readonly RulerMeasurement[];
+  onAddMeasurement: (m: RulerMeasurement) => void;
   isPaused?: boolean;
-  onTogglePause?: () => void;
   resetSignal?: number;
 }
 
@@ -96,6 +124,40 @@ interface NkbaLaserRefs {
   fillMat: THREE.MeshBasicMaterial;
 }
 
+function clampMaterialAnisotropyForSoftware(mats: PenthouseMaterials): void {
+  const t = mats.textures;
+  const allTex: Array<THREE.Texture | undefined> = [
+    t.herringboneDiffuse,
+    t.herringboneBump,
+    t.limewashDiffuse,
+    t.limewashBump,
+    t.boucleDiffuse,
+    t.boucleBump,
+    t.rugDiffuse,
+    t.artworkDiffuse,
+    t.woodPbr.map,
+    t.woodPbr.normalMap,
+    t.woodPbr.roughnessMap,
+    t.travertinePbr.map,
+    t.travertinePbr.normalMap,
+    t.travertinePbr.roughnessMap,
+    t.brassPbr.map,
+    t.brassPbr.normalMap,
+    t.brassPbr.roughnessMap,
+    t.brassPbr.metalnessMap,
+    t.blackSteelPbr.map,
+    t.blackSteelPbr.normalMap,
+    t.blackSteelPbr.roughnessMap,
+    t.blackSteelPbr.metalnessMap,
+    t.concretePbr.map,
+    t.concretePbr.normalMap,
+    t.concretePbr.roughnessMap,
+  ];
+  for (const tex of allTex) {
+    if (tex) tex.anisotropy = 1;
+  }
+}
+
 function disposeObject3D(root: THREE.Object3D, skipSharedMaterials = true) {
   root.traverse((obj) => {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
@@ -111,16 +173,15 @@ function disposeObject3D(root: THREE.Object3D, skipSharedMaterials = true) {
   });
 }
 
-function positionLaserTube(
-  tube: THREE.Mesh,
-  a: THREE.Vector3,
-  b: THREE.Vector3
-) {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = Math.max(0.01, dir.length());
+const SCRATCH_LASER_DIR = new THREE.Vector3();
+const SCRATCH_LASER_UP = new THREE.Vector3(0, 1, 0);
+
+function positionLaserTube(tube: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) {
+  SCRATCH_LASER_DIR.subVectors(b, a);
+  const len = Math.max(0.01, SCRATCH_LASER_DIR.length());
   tube.position.copy(a).add(b).multiplyScalar(0.5);
   tube.scale.set(1, len, 1);
-  tube.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  tube.quaternion.setFromUnitVectors(SCRATCH_LASER_UP, SCRATCH_LASER_DIR.normalize());
 }
 
 function buildNkbaLaserGroup(): NkbaLaserRefs {
@@ -128,7 +189,7 @@ function buildNkbaLaserGroup(): NkbaLaserRefs {
   const laserMat = new THREE.MeshBasicMaterial({
     color: 0x2e9b63,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.9,
   });
   const fillMat = new THREE.MeshBasicMaterial({
     color: 0x2e9b63,
@@ -138,29 +199,25 @@ function buildNkbaLaserGroup(): NkbaLaserRefs {
     depthWrite: false,
   });
 
-  const tubeGeo = new THREE.CylinderGeometry(0.024, 0.024, 1.0, 12);
+  const tubeGeo = new THREE.CylinderGeometry(0.022, 0.022, 1.0, 10);
   const tubeAB = new THREE.Mesh(tubeGeo, laserMat);
   const tubeBC = new THREE.Mesh(tubeGeo, laserMat);
   const tubeCA = new THREE.Mesh(tubeGeo, laserMat);
   group.add(tubeAB, tubeBC, tubeCA);
 
   const fillGeo = new THREE.BufferGeometry();
-  fillGeo.setAttribute(
-    'position',
-    new THREE.BufferAttribute(new Float32Array(9), 3)
-  );
+  fillGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
   const fillMesh = new THREE.Mesh(fillGeo, fillMat);
   group.add(fillMesh);
 
-  const beaconGeo = new THREE.RingGeometry(0.11, 0.17, 28);
-  const pinGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.92, 10);
+  const beaconGeo = new THREE.RingGeometry(0.11, 0.165, 24);
+  const pinGeo = new THREE.CylinderGeometry(0.013, 0.013, 0.92, 8);
 
   const makeBeacon = () => {
     const ring = new THREE.Mesh(beaconGeo, laserMat);
     ring.rotation.x = -Math.PI / 2;
     const pin = new THREE.Mesh(pinGeo, laserMat);
     pin.rotation.x = Math.PI / 2;
-    // Drop vertical laser plumb-line down from counter-height (0.95m) toward floor
     pin.position.z = -0.46;
     ring.add(pin);
     return ring;
@@ -194,9 +251,9 @@ function buildFootprintHalo(): {
 } {
   const group = new THREE.Group();
   const fillMat = new THREE.MeshBasicMaterial({
-    color: 0x2ea366,
+    color: 0xd4a962,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.24,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -212,7 +269,7 @@ function buildFootprintHalo(): {
     new THREE.Vector3(-0.5, 0.028, 0.5),
   ];
   const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-  const lineMat = new THREE.LineBasicMaterial({ color: 0x2ea366 });
+  const lineMat = new THREE.LineBasicMaterial({ color: 0xd4a962 });
   const borderLine = new THREE.LineLoop(lineGeo, lineMat);
   group.add(borderLine);
 
@@ -220,32 +277,19 @@ function buildFootprintHalo(): {
   return { group, fillMesh, borderLine, fillMat, lineMat };
 }
 
-function buildWaypointRings(waypoints: WalkthroughWaypoint[]): {
-  group: THREE.Group;
-  rings: THREE.Mesh[];
-  ringMat: THREE.MeshBasicMaterial;
-} {
-  const group = new THREE.Group();
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xf4e3c6,
-    transparent: true,
-    opacity: 0.72,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const ringGeo = new THREE.RingGeometry(0.18, 0.26, 28);
-  const rings: THREE.Mesh[] = [];
-  for (const wp of waypoints) {
-    const mesh = new THREE.Mesh(ringGeo, ringMat);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(wp.pos[0], 0.024, wp.pos[2]);
-    mesh.userData = { waypointId: wp.id };
-    group.add(mesh);
-    rings.push(mesh);
-  }
-  group.visible = false;
-  return { group, rings, ringMat };
+function isCutawayCamera(mode: CameraPresetId): boolean {
+  return mode === 'dollhouse-cutaway' || mode === 'isometric' || mode === 'kitchen-island' || mode === 'kitchen';
 }
+
+function isWalkthroughCamera(mode: CameraPresetId): boolean {
+  return mode === 'walkthrough' || mode === 'window-daylight-pov';
+}
+
+const CIRCADIAN_QUICK_STOPS = [
+  { id: 'morning', hour: 9.0, time: '09:00', en: 'Morning', vi: 'Sáng' },
+  { id: 'golden', hour: 16.5, time: '16:30', en: 'Golden', vi: 'Hoàng Hôn' },
+  { id: 'evening', hour: 20.5, time: '20:30', en: 'Evening', vi: 'Đêm Hygge' },
+] as const;
 
 export function Penthouse3DStage({
   lang,
@@ -254,34 +298,32 @@ export function Penthouse3DStage({
   onChangeItems,
   selectedId,
   onSelectId,
+  selectedSurface,
+  onSelectSurface,
   woodId,
-  onSelectWood,
   fabricId,
+  activePackageId,
+  solarHour,
+  onChangeSolarHour,
+  kelvin,
+  cameraMode,
+  onChangeCameraMode,
+  cutawayHeightM,
+  onChangeCutawayHeightM,
   metrics,
-  isPaused: externalPaused,
-  onTogglePause,
+  rulerMode,
+  onToggleRulerMode,
+  measurementUnit,
+  measurements,
+  onAddMeasurement,
+  isPaused = false,
   resetSignal = 0,
 }: Penthouse3DStageProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const fpsPillRef = useRef<HTMLSpanElement | null>(null);
-  const syncLoopRef = useRef<(() => void) | null>(null);
   const [webglError, setWebglError] = useState(false);
-  const [internalPaused, setInternalPaused] = useState(false);
-  const isPaused = externalPaused ?? internalPaused;
-  const handleTogglePause = () => {
-    if (onTogglePause) onTogglePause();
-    else setInternalPaused((p) => !p);
-  };
-  const pausedRef = useRef(isPaused);
-  pausedRef.current = isPaused;
-
-  // Interactive Stage State
-  const [solarHour, setSolarHour] = useState<number>(DEFAULT_SOLAR_HOUR);
-  const [cameraMode, setCameraMode] = useState<CameraPresetId>('isometric');
-  const [activeWaypointId, setActiveWaypointId] =
-    useState<WalkthroughWaypoint['id']>('lounge-hero');
-  const [showNkbaLasers, setShowNkbaLasers] = useState<boolean>(true);
-  const [islandSelected, setIslandSelected] = useState<boolean>(false);
+  const [showNkbaLasers, setShowNkbaLasers] = useState<boolean>(false);
+  const [pendingRulerStart, setPendingRulerStart] = useState<RulerPoint2D | null>(null);
+  const [projectedRulers, setProjectedRulers] = useState<ProjectedMeasurement[]>([]);
   const [dragFeedback, setDragFeedback] = useState<{
     label: string;
     status: 'clear' | 'tight' | 'collision';
@@ -290,13 +332,13 @@ export function Penthouse3DStage({
 
   const envelope = useMemo(() => computePenthouseEnvelope(room), [room]);
   const solar = useMemo(() => computeSolarLightingState(solarHour), [solarHour]);
-  const waypoints = useMemo(() => getWalkthroughWaypoints(envelope), [envelope]);
-
-  const [island, setIsland] = useState<KitchenIslandState>(() =>
-    getDefaultKitchenIsland(envelope)
+  const activePkgTheme = useMemo(
+    () => (activePackageId === 'custom' ? undefined : getNordicPackage(activePackageId).theme3D),
+    [activePackageId]
   );
 
-  // Keep island cleanly clamped if room envelope expands
+  const [island, setIsland] = useState<KitchenIslandState>(() => getDefaultKitchenIsland(envelope));
+
   useEffect(() => {
     setIsland((prev) => clampKitchenIsland(prev, envelope));
   }, [envelope]);
@@ -306,7 +348,7 @@ export function Penthouse3DStage({
     [island, envelope, items]
   );
 
-  // Latest React props/state refs for 60fps Three.js loop & pointer handlers
+  // Refs synced to live React state for zero-allocation rAF loop & raycast pointer handlers
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const roomRef = useRef(room);
@@ -317,30 +359,47 @@ export function Penthouse3DStage({
   islandRef.current = island;
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
-  const islandSelectedRef = useRef(islandSelected);
-  islandSelectedRef.current = islandSelected;
+  const selectedSurfaceRef = useRef(selectedSurface);
+  selectedSurfaceRef.current = selectedSurface;
   const metricsRef = useRef(metrics);
   metricsRef.current = metrics;
   const solarRef = useRef(solar);
   solarRef.current = solar;
+  const kelvinRef = useRef(kelvin);
+  kelvinRef.current = kelvin;
   const cameraModeRef = useRef(cameraMode);
   cameraModeRef.current = cameraMode;
+  const cutawayHeightRef = useRef(cutawayHeightM);
+  cutawayHeightRef.current = cutawayHeightM;
   const nkbaRef = useRef(nkbaAnalysis);
   nkbaRef.current = nkbaAnalysis;
   const showNkbaRef = useRef(showNkbaLasers);
   showNkbaRef.current = showNkbaLasers;
+  const rulerModeRef = useRef(rulerMode);
+  rulerModeRef.current = rulerMode;
+  const pendingRulerStartRef = useRef(pendingRulerStart);
+  pendingRulerStartRef.current = pendingRulerStart;
+  const pausedRef = useRef(isPaused);
+  pausedRef.current = isPaused;
   const onChangeItemsRef = useRef(onChangeItems);
   onChangeItemsRef.current = onChangeItems;
   const onSelectIdRef = useRef(onSelectId);
   onSelectIdRef.current = onSelectId;
+  const onSelectSurfaceRef = useRef(onSelectSurface);
+  onSelectSurfaceRef.current = onSelectSurface;
+  const onAddMeasurementRef = useRef(onAddMeasurement);
+  onAddMeasurementRef.current = onAddMeasurement;
   const langRef = useRef(lang);
   langRef.current = lang;
 
-  // Persistent Three.js Scene Handles
   const sceneCtxRef = useRef<{
-    renderer: THREE.WebGLRenderer;
+    runtime: StudioStageRuntime;
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
+    skyPmrem: SkyDiurnalPMREM;
+    softboxPmrem: AtelierSoftboxPMREM;
+    sectionCtrl: SectionPlaneController;
+    rulerTool: MeasurementRulerTool;
     sunLight: THREE.DirectionalLight;
     hemiLight: THREE.HemisphereLight;
     fillLight: THREE.DirectionalLight;
@@ -351,39 +410,36 @@ export function Penthouse3DStage({
     furnitureMap: Map<string, BuiltInstanceEntry>;
     nkbaLasers: NkbaLaserRefs;
     halo: ReturnType<typeof buildFootprintHalo>;
-    waypointRefs: ReturnType<typeof buildWaypointRings>;
-    lastSkyKey: string;
+    viewportW: number;
+    viewportH: number;
   } | null>(null);
 
-  // Camera smooth interpolation rig state
   const camRigRef = useRef({
-    // Isometric/Kitchen spherical orbit state
-    orbitTarget: new THREE.Vector3(0.15, 0.45, -0.25),
-    desiredOrbitTarget: new THREE.Vector3(0.15, 0.45, -0.25),
-    orbitTheta: Math.atan2(8.65, 9.05),
-    desiredOrbitTheta: Math.atan2(8.65, 9.05),
-    orbitPhi: 0.98,
-    desiredOrbitPhi: 0.98,
-    orbitRadius: 14.3,
-    desiredOrbitRadius: 14.3,
-    // First-person walkthrough POV state (eye height 1.62m)
-    fpPos: new THREE.Vector3(-3.55, WALKTHROUGH_EYE_HEIGHT_M, 2.35),
-    desiredFpPos: new THREE.Vector3(-3.55, WALKTHROUGH_EYE_HEIGHT_M, 2.35),
-    fpYawDeg: 38,
-    desiredFpYawDeg: 38,
-    fpPitchDeg: -6,
-    desiredFpPitchDeg: -6,
-    desiredFov: 38,
+    orbitTarget: new THREE.Vector3(-1.35, 1.14, -0.88),
+    desiredOrbitTarget: new THREE.Vector3(-1.35, 1.14, -0.88),
+    orbitTheta: 0.72,
+    desiredOrbitTheta: 0.72,
+    orbitPhi: 1.38,
+    desiredOrbitPhi: 1.38,
+    orbitRadius: 5.9,
+    desiredOrbitRadius: 5.9,
+    fpPos: new THREE.Vector3(1.3, WALKTHROUGH_EYE_HEIGHT_M, 2.55),
+    desiredFpPos: new THREE.Vector3(1.3, WALKTHROUGH_EYE_HEIGHT_M, 2.55),
+    fpYawDeg: -42,
+    desiredFpYawDeg: -42,
+    fpPitchDeg: -5,
+    desiredFpPitchDeg: -5,
+    desiredFov: 48,
   });
 
-  // Update camera rig when switching camera preset or envelope changes
+  // Sync camera target rig whenever preset or envelope changes
   useEffect(() => {
     const pose = getCameraPresetPose(cameraMode, envelope);
     const rig = camRigRef.current;
     rig.desiredFov = pose.fov;
 
-    if (cameraMode === 'walkthrough') {
-      const wp = waypoints.find((w) => w.id === activeWaypointId) ?? waypoints[0]!;
+    if (isWalkthroughCamera(cameraMode)) {
+      const wp: WalkthroughWaypoint = getWalkthroughWaypoints(envelope)[0]!;
       rig.desiredFpPos.set(wp.pos[0], wp.pos[1], wp.pos[2]);
       rig.desiredFpYawDeg = wp.yawDeg;
       rig.desiredFpPitchDeg = wp.pitchDeg;
@@ -399,55 +455,31 @@ export function Penthouse3DStage({
       rig.desiredOrbitPhi = phi;
       rig.desiredOrbitTheta = theta;
     }
-  }, [cameraMode, activeWaypointId, envelope, waypoints]);
+
+    // Auto-show NKBA kitchen lasers when entering Kitchen Island focus
+    if (cameraMode === 'kitchen-island' || cameraMode === 'kitchen') {
+      setShowNkbaLasers(true);
+    }
+
+    sceneCtxRef.current?.runtime.invalidateShadows();
+  }, [cameraMode, envelope, resetSignal]);
 
   // ---------------------------------------------------------------------------
-  // Primary Three.js Mount & 60fps Render Loop
+  // Primary Wave 11 StudioStageRuntime Mount (Dual-Tier GPU / SwiftShader Cured)
   // ---------------------------------------------------------------------------
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: false,
-        preserveDrawingBuffer: true,
-        powerPreference: 'high-performance',
-      });
-    } catch {
-      setWebglError(true);
-      return;
-    }
-
-    const initW = Math.max(320, container.clientWidth);
-    const initH = Math.max(360, container.clientHeight);
-    renderer.setSize(initW, initH);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = solarRef.current.exposure;
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.domElement.className = 'block h-full w-full touch-none select-none';
-    renderer.domElement.setAttribute('data-testid', 'penthouse-3d-canvas');
-    renderer.domElement.setAttribute(
-      'aria-label',
-      'Interactive 3D Sunlit Scandinavian Penthouse WebGL Canvas'
-    );
-
-    container.replaceChildren(renderer.domElement);
-
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(solarRef.current.sceneBgHex);
-
+    const initW = Math.max(320, container.clientWidth || 1080);
+    const initH = Math.max(480, container.clientHeight || 680);
     const initPose = getCameraPresetPose(cameraModeRef.current, envelopeRef.current);
-    const camera = new THREE.PerspectiveCamera(initPose.fov, initW / initH, 0.1, 80);
+    const camera = new THREE.PerspectiveCamera(initPose.fov, initW / initH, 0.1, 140);
     camera.position.set(...initPose.position);
     camera.lookAt(...initPose.target);
 
-    // Sync initial rig directly so first frame renders instantly at hero framing
+    // Sync initial rig directly so frame 1 lands directly on the Hero Copenhagen Loft framing
     const rig = camRigRef.current;
     const initT = new THREE.Vector3(...initPose.target);
     const initOff = new THREE.Vector3(...initPose.position).sub(initT);
@@ -459,7 +491,47 @@ export function Penthouse3DStage({
     );
     rig.orbitTheta = rig.desiredOrbitTheta = Math.atan2(initOff.x, initOff.z);
 
-    // Architectural Lighting Rig
+    let runtime: StudioStageRuntime;
+    try {
+      runtime = new StudioStageRuntime({
+        container,
+        scene,
+        camera,
+        hasRaycast: true,
+        enablePostBloomOnHighGpu: false, // Native HDR glow ensures 100% GPU <-> SwiftShader parity
+        swiftshaderMinFrameIntervalMs: 145,
+        swiftshaderMaxDpr: 1.0,
+        preserveDrawingBuffer: false,
+        onResize: (w, h) => {
+          if (sceneCtxRef.current) {
+            sceneCtxRef.current.viewportW = w;
+            sceneCtxRef.current.viewportH = h;
+          }
+        },
+      });
+    } catch {
+      setWebglError(true);
+      return;
+    }
+
+    const canvas = runtime.renderer.domElement;
+    canvas.className = 'block h-full w-full touch-none select-none';
+    canvas.setAttribute('data-testid', 'penthouse-3d-canvas');
+    canvas.setAttribute(
+      'aria-label',
+      'Interactive 3D Copenhagen Architectural Loft Spatial Twin WebGL Canvas'
+    );
+
+    // Pre-bake cached PMREM IBL rigs ONCE (0ms cubemap swap during diurnal scrubbing!)
+    const skyPmrem = new SkyDiurnalPMREM(runtime.renderer, 'vernal');
+    const softboxPmrem = new AtelierSoftboxPMREM(runtime.renderer);
+    runtime.registry.track(skyPmrem);
+    runtime.registry.track(softboxPmrem);
+
+    // Apply initial IBL immediately so scene.environment is guaranteed non-null on frame 1
+    skyPmrem.applyToScene(scene, runtime.renderer, solarRef.current.hour, 'vernal');
+
+    // Architectural Directional Sun + Hemisphere + Interior Bounce Rig
     const hemiLight = new THREE.HemisphereLight(
       solarRef.current.hemiSkyHex,
       solarRef.current.hemiGroundHex,
@@ -477,30 +549,38 @@ export function Penthouse3DStage({
       solarRef.current.sunPosition.z
     );
     sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(2048, 2048);
+    const smSize = runtime.tierProfile.shadowMapSize;
+    sunLight.shadow.mapSize.set(smSize, smSize);
     sunLight.shadow.camera.near = 1.0;
-    sunLight.shadow.camera.far = 30.0;
+    sunLight.shadow.camera.far = 32.0;
     sunLight.shadow.camera.left = -8.5;
     sunLight.shadow.camera.right = 8.5;
     sunLight.shadow.camera.top = 7.5;
     sunLight.shadow.camera.bottom = -7.5;
     sunLight.shadow.bias = -0.00045;
-    sunLight.shadow.normalBias = 0.028;
+    sunLight.shadow.normalBias = 0.032;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    // Subtle interior bounce fill from East-South so shadow faces retain Scandinavian warmth
-    const fillLight = new THREE.DirectionalLight(0xf6ead8, 0.36);
-    fillLight.position.set(7.5, 5.0, 6.0);
+    const fillLight = new THREE.DirectionalLight(0xf6ead8, 0.42);
+    fillLight.position.set(6.5, 4.8, 5.5);
     fillLight.castShadow = false;
     scene.add(fillLight);
 
-    // Build initial materials, penthouse shell, island, lasers, halo, waypoints
+    // Build initial PBR materials, Copenhagen Loft Shell, Island, Furniture Root, Section & Ruler
     const palette = PENTHOUSE_MATERIAL_PALETTES[woodId];
     const fabric = getFabricFinish(fabricId);
-    const materials = createPenthouseMaterials(palette, fabric.swatchHex, fabric.weaveHex);
-    const shell = buildPenthouseShell(envelopeRef.current, materials);
+    const materials = createPenthouseMaterials(palette, fabric.swatchHex, fabric.weaveHex, activePkgTheme);
+    if (runtime.renderTier === 'balanced-swiftshader') {
+      clampMaterialAnisotropyForSoftware(materials);
+    }
+    const shell = buildPenthouseShell(envelopeRef.current, materials, activePkgTheme);
     scene.add(shell.shellGroup);
+
+    const sectionCtrl = new SectionPlaneController(envelopeRef.current.ceilingHeightM + 1.5);
+    sectionCtrl.registerCutawayMaterial(shell.cutawayWallMat);
+
+    const rulerTool = new MeasurementRulerTool();
 
     const islandRefs = buildKitchenIslandGroup(islandRef.current, materials);
     const islandCenter = room2DToWorld3D(
@@ -509,8 +589,18 @@ export function Penthouse3DStage({
       envelopeRef.current
     );
     islandRefs.group.position.set(islandCenter.x, 0, islandCenter.z);
-    islandRefs.group.userData = { draggableKind: 'kitchen-island' };
+    islandRefs.group.userData = { draggableKind: 'kitchen-island', surfaceKind: 'kitchen-island' };
     scene.add(islandRefs.group);
+
+    // Zero-PointLight SwiftShader Hardening: physically remove PointLights from scene graph on SwiftShader
+    // so Three.js compiles NUM_POINT_LIGHTS=0 (3x faster fragment shader, zero screenshot timeouts!)
+    if (runtime.renderTier === 'balanced-swiftshader') {
+      shell.fireplaceLight.parent?.remove(shell.fireplaceLight);
+      shell.loungePendantLight.parent?.remove(shell.loungePendantLight);
+      shell.underCabinetLight.parent?.remove(shell.underCabinetLight);
+      shell.coveLight.parent?.remove(shell.coveLight);
+      islandRefs.pendantLight.parent?.remove(islandRefs.pendantLight);
+    }
 
     const furnitureRoot = new THREE.Group();
     scene.add(furnitureRoot);
@@ -521,13 +611,14 @@ export function Penthouse3DStage({
     const halo = buildFootprintHalo();
     scene.add(halo.group);
 
-    const waypointRefs = buildWaypointRings(getWalkthroughWaypoints(envelopeRef.current));
-    scene.add(waypointRefs.group);
-
     sceneCtxRef.current = {
-      renderer,
+      runtime,
       scene,
       camera,
+      skyPmrem,
+      softboxPmrem,
+      sectionCtrl,
+      rulerTool,
       sunLight,
       hemiLight,
       fillLight,
@@ -538,57 +629,39 @@ export function Penthouse3DStage({
       furnitureMap: new Map(),
       nkbaLasers,
       halo,
-      waypointRefs,
-      lastSkyKey: '',
+      viewportW: initW,
+      viewportH: initH,
     };
 
     // -----------------------------------------------------------------------
-    // Pointer Raycast: Direct 3D Furniture Drag + Island Drag + Orbit/Look
+    // Pointer Raycast: Direct 3D Furniture & Surface Pick + Drag + 2-Pt Ruler + Orbit
     // -----------------------------------------------------------------------
-    const raycaster = new THREE.Raycaster();
-    const pointerNdc = new THREE.Vector2();
     const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     const hitPoint = new THREE.Vector3();
 
     type PointerInteraction =
-      | {
-          kind: 'drag-furniture';
-          instanceId: string;
-          offsetX: number;
-          offsetZ: number;
-          pointerId: number;
-        }
-      | {
-          kind: 'drag-island';
-          offsetX: number;
-          offsetZ: number;
-          pointerId: number;
-        }
-      | {
-          kind: 'orbit';
-          lastX: number;
-          lastY: number;
-          pointerId: number;
-        }
-      | {
-          kind: 'look';
-          lastX: number;
-          lastY: number;
-          moved: boolean;
-          pointerId: number;
-        };
+      | { kind: 'drag-furniture'; instanceId: string; offsetX: number; offsetZ: number; pointerId: number }
+      | { kind: 'drag-island'; offsetX: number; offsetZ: number; pointerId: number }
+      | { kind: 'orbit'; lastX: number; lastY: number; pointerId: number; moved: boolean }
+      | { kind: 'look'; lastX: number; lastY: number; pointerId: number };
 
     let activeInteraction: PointerInteraction | null = null;
 
     const getNdc = (clientX: number, clientY: number) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointerNdc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-      pointerNdc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+      const rect = canvas.getBoundingClientRect();
+      runtime.scratch.vec2A.set(
+        ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+        -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
+      );
     };
 
     const findDraggableAncestor = (
       obj: THREE.Object3D | null
-    ): { kind: 'furniture'; instanceId: string } | { kind: 'kitchen-island' } | null => {
+    ):
+      | { kind: 'furniture'; instanceId: string }
+      | { kind: 'kitchen-island' }
+      | { kind: 'surface'; surfaceKind: ArchitecturalSurfaceId }
+      | null => {
       let cur = obj;
       while (cur) {
         if (cur.userData?.draggableKind === 'furniture' && typeof cur.userData.instanceId === 'string') {
@@ -596,6 +669,9 @@ export function Penthouse3DStage({
         }
         if (cur.userData?.draggableKind === 'kitchen-island') {
           return { kind: 'kitchen-island' };
+        }
+        if (typeof cur.userData?.surfaceKind === 'string') {
+          return { kind: 'surface', surfaceKind: cur.userData.surfaceKind as ArchitecturalSurfaceId };
         }
         cur = cur.parent;
       }
@@ -606,49 +682,58 @@ export function Penthouse3DStage({
       const ctx = sceneCtxRef.current;
       if (!ctx) return;
       getNdc(e.clientX, e.clientY);
-      raycaster.setFromCamera(pointerNdc, ctx.camera);
+      runtime.scratch.raycaster.setFromCamera(runtime.scratch.vec2A, ctx.camera);
 
-      // In walkthrough POV, check if user clicked a glowing floor waypoint ring first
-      if (cameraModeRef.current === 'walkthrough') {
-        const wpHits = raycaster.intersectObjects(ctx.waypointRefs.rings, false);
-        if (wpHits.length > 0) {
-          const wpId = wpHits[0]!.object.userData?.waypointId as WalkthroughWaypoint['id'] | undefined;
-          if (wpId) {
-            setActiveWaypointId(wpId);
-            return;
-          }
-        }
-        renderer.domElement.setPointerCapture(e.pointerId);
-        activeInteraction = {
-          kind: 'look',
-          lastX: e.clientX,
-          lastY: e.clientY,
-          moved: false,
-          pointerId: e.pointerId,
+      // 2-Point 3D Architectural Measurement Ruler Mode
+      if (rulerModeRef.current && runtime.scratch.raycaster.ray.intersectPlane(floorPlane, hitPoint)) {
+        const pt2D = world3DToRoom2D(hitPoint.x, hitPoint.z, envelopeRef.current);
+        const clampedPt: RulerPoint2D = {
+          xM: Math.round(Math.max(0, Math.min(roomRef.current.widthM, pt2D.xM)) * 100) / 100,
+          yM: Math.round(Math.max(0, Math.min(roomRef.current.depthM, pt2D.yM)) * 100) / 100,
         };
+        if (!pendingRulerStartRef.current) {
+          setPendingRulerStart(clampedPt);
+        } else {
+          const m = computeRulerMeasurement(
+            `R-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+            pendingRulerStartRef.current,
+            clampedPt
+          );
+          if (m.lengthM >= 0.08) {
+            onAddMeasurementRef.current(m);
+          }
+          setPendingRulerStart(null);
+        }
         return;
       }
 
-      // Check direct hit against 3D furniture pieces + Kitchen Island
-      const targets: THREE.Object3D[] = [
+      if (isWalkthroughCamera(cameraModeRef.current)) {
+        canvas.setPointerCapture(e.pointerId);
+        activeInteraction = { kind: 'look', lastX: e.clientX, lastY: e.clientY, pointerId: e.pointerId };
+        return;
+      }
+
+      // 1. Check direct hit against 3D furniture pieces + Kitchen Island first
+      const furnitureTargets: THREE.Object3D[] = [
         ...Array.from(ctx.furnitureMap.values()).map((entry) => entry.group),
         ctx.islandRefs.group,
       ];
-      const hits = raycaster.intersectObjects(targets, true);
-      if (hits.length > 0 && raycaster.ray.intersectPlane(floorPlane, hitPoint)) {
-        // Prioritize solid furniture over floor rug when overlapping
-        let chosen = findDraggableAncestor(hits[0]!.object);
-        for (const hit of hits) {
+      const fHits = runtime.scratch.raycaster.intersectObjects(furnitureTargets, true);
+      if (fHits.length > 0 && runtime.scratch.raycaster.ray.intersectPlane(floorPlane, hitPoint)) {
+        let chosen = findDraggableAncestor(fHits[0]!.object);
+        for (const hit of fHits) {
           const cand = findDraggableAncestor(hit.object);
           if (!cand) continue;
           if (cand.kind === 'kitchen-island') {
             chosen = cand;
             break;
           }
-          const foundItem = itemsRef.current.find((i) => i.instanceId === cand.instanceId);
-          if (foundItem && !getFurnitureById(foundItem.catalogId).isRug) {
-            chosen = cand;
-            break;
+          if (cand.kind === 'furniture') {
+            const foundItem = itemsRef.current.find((i) => i.instanceId === cand.instanceId);
+            if (foundItem && !getFurnitureById(foundItem.catalogId).isRug) {
+              chosen = cand;
+              break;
+            }
           }
         }
 
@@ -657,9 +742,9 @@ export function Penthouse3DStage({
           if (found) {
             const box = getItemBoundingBox(found);
             const curWorld = room2DToWorld3D(box.cx, box.cy, envelopeRef.current);
-            setIslandSelected(false);
+            onSelectSurfaceRef.current(null);
             onSelectIdRef.current(found.instanceId);
-            renderer.domElement.setPointerCapture(e.pointerId);
+            canvas.setPointerCapture(e.pointerId);
             activeInteraction = {
               kind: 'drag-furniture',
               instanceId: found.instanceId,
@@ -677,8 +762,8 @@ export function Penthouse3DStage({
             envelopeRef.current
           );
           onSelectIdRef.current(null);
-          setIslandSelected(true);
-          renderer.domElement.setPointerCapture(e.pointerId);
+          onSelectSurfaceRef.current('kitchen-island');
+          canvas.setPointerCapture(e.pointerId);
           activeInteraction = {
             kind: 'drag-island',
             offsetX: curWorld.x - hitPoint.x,
@@ -689,13 +774,24 @@ export function Penthouse3DStage({
         }
       }
 
-      // Otherwise orbit smoothly around the penthouse
-      renderer.domElement.setPointerCapture(e.pointerId);
+      // 2. Check Architectural Surface Raycast Picking (Floor, Walls, Pendant, Slat Wall, Fireplace)
+      const sHits = runtime.scratch.raycaster.intersectObjects(ctx.shell.pickableSurfaces, true);
+      if (sHits.length > 0) {
+        const surf = findDraggableAncestor(sHits[0]!.object);
+        if (surf?.kind === 'surface') {
+          onSelectIdRef.current(null);
+          onSelectSurfaceRef.current(surf.surfaceKind);
+        }
+      }
+
+      // Allow smooth orbit dragging on empty space / architectural surfaces
+      canvas.setPointerCapture(e.pointerId);
       activeInteraction = {
         kind: 'orbit',
         lastX: e.clientX,
         lastY: e.clientY,
         pointerId: e.pointerId,
+        moved: false,
       };
     };
 
@@ -706,8 +802,8 @@ export function Penthouse3DStage({
       if (activeInteraction.kind === 'drag-furniture') {
         const dragInstanceId = activeInteraction.instanceId;
         getNdc(e.clientX, e.clientY);
-        raycaster.setFromCamera(pointerNdc, ctx.camera);
-        if (!raycaster.ray.intersectPlane(floorPlane, hitPoint)) return;
+        runtime.scratch.raycaster.setFromCamera(runtime.scratch.vec2A, ctx.camera);
+        if (!runtime.scratch.raycaster.ray.intersectPlane(floorPlane, hitPoint)) return;
 
         const targetX = hitPoint.x + activeInteraction.offsetX;
         const targetZ = hitPoint.z + activeInteraction.offsetZ;
@@ -731,7 +827,7 @@ export function Penthouse3DStage({
           status: resolved.isColliding ? 'collision' : resolved.isTightClearance ? 'tight' : 'clear',
           detail: resolved.isColliding
             ? langRef.current === 'vi'
-              ? 'VA CHẠM AABB — Cần dịch chuyển!'
+              ? 'VA CHẠM AABB — Cần dịch chuyển'
               : 'AABB COLLISION — Reposition piece'
             : resolved.isTightClearance
               ? `${Math.round(resolved.minGapM * 100)} cm (< 60 cm walkway)`
@@ -742,18 +838,20 @@ export function Penthouse3DStage({
           Math.abs(resolved.clampedItem.xM - current.xM) > 0.001 ||
           Math.abs(resolved.clampedItem.yM - current.yM) > 0.001
         ) {
-          const next = itemsRef.current.map((it) =>
-            it.instanceId === current.instanceId ? resolved.clampedItem : it
+          onChangeItemsRef.current(
+            itemsRef.current.map((it) =>
+              it.instanceId === current.instanceId ? resolved.clampedItem : it
+            )
           );
-          onChangeItemsRef.current(next);
+          ctx.runtime.invalidateShadows();
         }
         return;
       }
 
       if (activeInteraction.kind === 'drag-island') {
         getNdc(e.clientX, e.clientY);
-        raycaster.setFromCamera(pointerNdc, ctx.camera);
-        if (!raycaster.ray.intersectPlane(floorPlane, hitPoint)) return;
+        runtime.scratch.raycaster.setFromCamera(runtime.scratch.vec2A, ctx.camera);
+        if (!runtime.scratch.raycaster.ray.intersectPlane(floorPlane, hitPoint)) return;
 
         const targetCenter2D = world3DToRoom2D(
           hitPoint.x + activeInteraction.offsetX,
@@ -770,13 +868,10 @@ export function Penthouse3DStage({
           envelopeRef.current
         );
         setIsland(nextIsland);
-        const nextNkba = computePenthouseNkbaAnalysis(
-          nextIsland,
-          envelopeRef.current,
-          itemsRef.current
-        );
+        ctx.runtime.invalidateShadows();
+        const nextNkba = computePenthouseNkbaAnalysis(nextIsland, envelopeRef.current, itemsRef.current);
         setDragFeedback({
-          label: langRef.current === 'vi' ? 'Đảo Bếp Đá Travertine' : 'Limestone Kitchen Island',
+          label: langRef.current === 'vi' ? 'Đảo Bếp Đá Travertine' : 'Travertine Kitchen Island',
           status: nextNkba.nkba.isPass ? 'clear' : 'collision',
           detail: `NKBA ${nextNkba.nkba.perimeterM.toFixed(2)}m · ${nextNkba.nkba.verdict}`,
         });
@@ -789,56 +884,52 @@ export function Penthouse3DStage({
       activeInteraction.lastY = e.clientY;
 
       if (activeInteraction.kind === 'orbit') {
-        camRigRef.current.desiredOrbitTheta -= dx * 0.0065;
+        if (Math.abs(dx) + Math.abs(dy) > 2) activeInteraction.moved = true;
+        camRigRef.current.desiredOrbitTheta -= dx * 0.0062;
         camRigRef.current.desiredOrbitPhi = THREE.MathUtils.clamp(
-          camRigRef.current.desiredOrbitPhi - dy * 0.0055,
-          0.32,
-          1.34
+          camRigRef.current.desiredOrbitPhi - dy * 0.0052,
+          0.34,
+          1.46
         );
       } else if (activeInteraction.kind === 'look') {
-        if (Math.abs(dx) + Math.abs(dy) > 2) activeInteraction.moved = true;
-        camRigRef.current.desiredFpYawDeg -= dx * 0.24;
+        camRigRef.current.desiredFpYawDeg -= dx * 0.22;
         camRigRef.current.desiredFpPitchDeg = THREE.MathUtils.clamp(
-          camRigRef.current.desiredFpPitchDeg - dy * 0.18,
-          -34,
-          24
+          camRigRef.current.desiredFpPitchDeg - dy * 0.16,
+          -32,
+          22
         );
       }
     };
 
     const handlePointerUp = (e: PointerEvent) => {
       if (!activeInteraction) return;
-      if (renderer.domElement.hasPointerCapture(e.pointerId)) {
-        renderer.domElement.releasePointerCapture(e.pointerId);
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
       }
-      if (
-        activeInteraction.kind === 'drag-furniture' ||
-        activeInteraction.kind === 'drag-island'
-      ) {
+      if (activeInteraction.kind === 'drag-furniture' || activeInteraction.kind === 'drag-island') {
         setDragFeedback(null);
       }
       activeInteraction = null;
     };
 
     const handleWheel = (e: WheelEvent) => {
-      if (cameraModeRef.current === 'walkthrough') return;
+      if (isWalkthroughCamera(cameraModeRef.current)) return;
       e.preventDefault();
       camRigRef.current.desiredOrbitRadius = THREE.MathUtils.clamp(
-        camRigRef.current.desiredOrbitRadius + e.deltaY * 0.008,
-        6.2,
-        21.0
+        camRigRef.current.desiredOrbitRadius + e.deltaY * 0.0065,
+        3.8,
+        19.5
       );
     };
 
-    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
-    renderer.domElement.addEventListener('pointermove', handlePointerMove);
-    renderer.domElement.addEventListener('pointerup', handlePointerUp);
-    renderer.domElement.addEventListener('pointercancel', handlePointerUp);
-    renderer.domElement.addEventListener('wheel', handleWheel, { passive: false });
+    canvas.addEventListener('pointerdown', handlePointerDown);
+    canvas.addEventListener('pointermove', handlePointerMove);
+    canvas.addEventListener('pointerup', handlePointerUp);
+    canvas.addEventListener('pointercancel', handlePointerUp);
+    canvas.addEventListener('wheel', handleWheel, { passive: false });
 
-    // WASD smooth movement inside First-Person Walkthrough POV
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (cameraModeRef.current !== 'walkthrough') return;
+      if (!isWalkthroughCamera(cameraModeRef.current)) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const key = e.key.toLowerCase();
@@ -871,62 +962,48 @@ export function Penthouse3DStage({
     };
     window.addEventListener('keydown', handleKeyDown);
 
-    // Responsive ResizeObserver
-    const resizeObserver = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      const w = Math.max(280, Math.floor(entry.contentRect.width));
-      const h = Math.max(320, Math.floor(entry.contentRect.height));
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    });
-    resizeObserver.observe(container);
+    // -----------------------------------------------------------------------
+    // Zero-Allocation StudioStageRuntime Frame Callback
+    // -----------------------------------------------------------------------
+    let hudSyncCounter = 0;
+    let lastEnvKey = '';
 
-    // 60fps / 120Hz Animation Loop with Visibility + IntersectionObserver + Reduced Motion
-    let rafId = 0;
-    let lastMs = 0;
-    let elapsed = 0;
-    let isDocHidden = typeof document !== 'undefined' ? document.hidden : false;
-    let isStageVisible = true;
-    const reducedMotionQuery =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-reduced-motion: reduce)')
-        : null;
-    let reducedMotion = reducedMotionQuery?.matches ?? false;
-    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
-      reducedMotion = ev.matches;
-    };
-    reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
-    const fpsTracker = createFpsTelemetryTracker(500);
-    const setFpsPill = (text: string) => {
-      if (fpsPillRef.current && fpsPillRef.current.textContent !== text) {
-        fpsPillRef.current.textContent = text;
-      }
-    };
-
-    const renderSingleFrame = (nowMs: number, advanceClock: boolean) => {
+    runtime.start((dt, elapsedSec, scratch) => {
       const ctx = sceneCtxRef.current;
       if (!ctx) return;
 
-      const dt = !advanceClock || lastMs === 0 ? 0 : Math.min((nowMs - lastMs) / 1000, 0.05);
-      lastMs = nowMs;
-      elapsed += reducedMotion ? dt * 0.25 : dt;
-      const damp = computeDampFactor(8.5, Math.max(dt, 1 / 120));
+      const isSw = ctx.runtime.renderTier === 'balanced-swiftshader';
+      const effectiveDt = pausedRef.current
+        ? 0
+        : isSw
+          ? Math.max(dt, 0.1)
+          : Math.max(dt, 0.016);
       const rigNow = camRigRef.current;
+      const camSpeed = 9.5;
 
-      // 1. Smooth frame-rate-independent camera interpolation
-      camera.fov = THREE.MathUtils.lerp(camera.fov, rigNow.desiredFov, damp);
+      // 1. Camera Pose Interpolation
+      camera.fov = dampValue(camera.fov, rigNow.desiredFov, camSpeed, effectiveDt);
       camera.updateProjectionMatrix();
 
-      const isWalkthrough = cameraModeRef.current === 'walkthrough';
-      ctx.shell.walkthroughEnclosures.visible = isWalkthrough;
-      ctx.waypointRefs.group.visible = isWalkthrough;
+      const modeNow = cameraModeRef.current;
+      const inCutaway = isCutawayCamera(modeNow);
+      const inWalkthrough = isWalkthroughCamera(modeNow);
 
-      if (isWalkthrough) {
-        rigNow.fpPos.lerp(rigNow.desiredFpPos, damp);
-        rigNow.fpYawDeg = THREE.MathUtils.lerp(rigNow.fpYawDeg, rigNow.desiredFpYawDeg, damp);
-        rigNow.fpPitchDeg = THREE.MathUtils.lerp(rigNow.fpPitchDeg, rigNow.desiredFpPitchDeg, damp);
+      // Hide vaulted ceiling beams during Dollhouse Cutaway & Kitchen Island elevated views
+      ctx.shell.vaultedCeilingGroup.visible = !inCutaway;
+
+      // Smooth SectionCutawayGLSL slice on East & South architectural walls
+      if (inCutaway) {
+        ctx.sectionCtrl.setCutaway(cutawayHeightRef.current, null);
+      } else {
+        ctx.sectionCtrl.setCutaway(null, null);
+      }
+      ctx.sectionCtrl.update(effectiveDt, 11.0);
+
+      if (inWalkthrough) {
+        dampVector3(rigNow.fpPos, rigNow.desiredFpPos, camSpeed, effectiveDt);
+        rigNow.fpYawDeg = dampValue(rigNow.fpYawDeg, rigNow.desiredFpYawDeg, camSpeed, effectiveDt);
+        rigNow.fpPitchDeg = dampValue(rigNow.fpPitchDeg, rigNow.desiredFpPitchDeg, camSpeed, effectiveDt);
         camera.position.copy(rigNow.fpPos);
         const look = computeWalkthroughLookTarget(
           { x: rigNow.fpPos.x, y: rigNow.fpPos.y, z: rigNow.fpPos.z },
@@ -934,15 +1011,11 @@ export function Penthouse3DStage({
           rigNow.fpPitchDeg
         );
         camera.lookAt(look.x, look.y, look.z);
-        // Subtle gentle pulse on walkthrough floor waypoint rings (calmed under reduced motion)
-        ctx.waypointRefs.ringMat.opacity = reducedMotion
-          ? 0.62
-          : 0.52 + 0.22 * Math.sin(elapsed * 2.8);
       } else {
-        rigNow.orbitTarget.lerp(rigNow.desiredOrbitTarget, damp);
-        rigNow.orbitTheta = THREE.MathUtils.lerp(rigNow.orbitTheta, rigNow.desiredOrbitTheta, damp);
-        rigNow.orbitPhi = THREE.MathUtils.lerp(rigNow.orbitPhi, rigNow.desiredOrbitPhi, damp);
-        rigNow.orbitRadius = THREE.MathUtils.lerp(rigNow.orbitRadius, rigNow.desiredOrbitRadius, damp);
+        dampVector3(rigNow.orbitTarget, rigNow.desiredOrbitTarget, camSpeed, effectiveDt);
+        rigNow.orbitTheta = dampValue(rigNow.orbitTheta, rigNow.desiredOrbitTheta, camSpeed, effectiveDt);
+        rigNow.orbitPhi = dampValue(rigNow.orbitPhi, rigNow.desiredOrbitPhi, camSpeed, effectiveDt);
+        rigNow.orbitRadius = dampValue(rigNow.orbitRadius, rigNow.desiredOrbitRadius, camSpeed, effectiveDt);
 
         const sinP = Math.sin(rigNow.orbitPhi);
         camera.position.set(
@@ -953,105 +1026,174 @@ export function Penthouse3DStage({
         camera.lookAt(rigNow.orbitTarget);
       }
 
-      // 2. Live Solar Lighting & 2700K Hygge Lamp Automation (zero per-frame Color allocation)
+      // 2. Dirty-Checked Cached PMREM IBL + Diurnal Atmosphere + 5 Custom GLSL Shaders
       const s = solarRef.current;
-      if (ctx.scene.background instanceof THREE.Color) {
-        ctx.scene.background.set(s.sceneBgHex);
-      } else {
-        ctx.scene.background = new THREE.Color(s.sceneBgHex);
+      const atmosphere = evaluateDiurnalAtmosphere(s.hour, 'vernal', 55.68); // Copenhagen 55.68°N
+      const nightFactor = THREE.MathUtils.clamp((s.hour - 18.2) / 1.8, 0, 1);
+      const nextEnvKey = nightFactor > 0.35 ? 'softbox-night' : `sky-${atmosphere.activeKeyframe}`;
+
+      if (nextEnvKey !== lastEnvKey) {
+        lastEnvKey = nextEnvKey;
+        if (nightFactor > 0.35) {
+          ctx.softboxPmrem.applyToScene(scene, 0.34);
+        } else {
+          ctx.skyPmrem.applyToScene(scene, ctx.runtime.renderer, s.hour, 'vernal');
+          scene.environment = ctx.skyPmrem.getKeyframeTexture(atmosphere.activeKeyframe);
+        }
       }
-      ctx.renderer.toneMappingExposure = s.exposure;
+      scene.environmentIntensity =
+        nightFactor > 0.35
+          ? THREE.MathUtils.lerp(0.62, isSw ? 0.34 : 0.24, nightFactor)
+          : Math.max(0.84, atmosphere.envIntensity * 1.05);
+
+      ctx.runtime.renderer.toneMappingExposure = THREE.MathUtils.lerp(s.exposure, 0.9, nightFactor);
 
       ctx.sunLight.position.set(s.sunPosition.x, s.sunPosition.y, s.sunPosition.z);
-      ctx.sunLight.color.set(s.sunColorHex);
-      ctx.sunLight.intensity = s.sunIntensity;
+      ctx.sunLight.color.set(nightFactor > 0.5 ? '#556e9c' : s.sunColorHex);
+      ctx.sunLight.intensity = s.sunIntensity * THREE.MathUtils.lerp(1.15, 0.14, nightFactor);
 
-      ctx.hemiLight.color.set(s.hemiSkyHex);
-      ctx.hemiLight.groundColor.set(s.hemiGroundHex);
-      ctx.hemiLight.intensity = s.hemiIntensity;
-      ctx.fillLight.intensity = THREE.MathUtils.lerp(0.14, 0.42, 1 - s.hyggeLampIntensity);
+      ctx.hemiLight.color.set(nightFactor > 0.5 ? '#2c3957' : s.hemiSkyHex);
+      ctx.hemiLight.groundColor.set(nightFactor > 0.5 ? (isSw ? '#583318' : '#241b13') : s.hemiGroundHex);
+      ctx.hemiLight.intensity = THREE.MathUtils.lerp(s.hemiIntensity * 1.05, isSw ? 0.44 : 0.22, nightFactor);
 
-      // Volumetric sunbeams rotate gently with solar sweep & fade at midday/night
-      ctx.shell.sunbeamGroup.visible = s.sunbeamOpacity > 0.015;
-      ctx.shell.sunbeamMat.opacity = s.sunbeamOpacity;
-      ctx.shell.sunbeamMat.color.set(s.sunColorHex);
-
-      // Update exterior sky backdrop only when hour mood buckets shift meaningfully
-      const skyKey = `${s.skyTopHex}|${s.skyHorizonHex}|${s.moodId}`;
-      if (ctx.lastSkyKey !== skyKey) {
-        ctx.lastSkyKey = skyKey;
-        const oldMap = ctx.shell.skyMaterial.map;
-        ctx.shell.skyMaterial.map = createExteriorSkyTexture(
-          s.skyTopHex,
-          s.skyHorizonHex,
-          s.moodId === 'hygge-night',
-          s.moodId === 'golden-hour' || s.moodId === 'dawn'
-        );
-        ctx.shell.skyMaterial.needsUpdate = true;
-        oldMap?.dispose();
+      // Calibrated warm candlelight/hearth DirectionalLight key on SwiftShader (zero PointLight fragment cost!)
+      const lampTint = scratch.colorA.set(kelvinToHex(kelvinRef.current));
+      if (isSw && nightFactor > 0.15) {
+        ctx.fillLight.color.copy(lampTint);
+        ctx.fillLight.position.set(1.2, 3.0, 2.4);
+        ctx.fillLight.intensity = THREE.MathUtils.lerp(0.46, 1.75, nightFactor);
+      } else {
+        ctx.fillLight.color.setHex(0xf6ead8);
+        ctx.fillLight.position.set(6.5, 4.8, 5.5);
+        ctx.fillLight.intensity = THREE.MathUtils.lerp(0.46, 0.08, nightFactor);
       }
 
-      // Automatic 2700K Nordic Hygge Lamps (Pendant + Floor Lamps + Kitchen Under-Cabinet + Slat Cove)
-      ctx.islandRefs.pendantLight.intensity = s.pendantPointIntensity;
-      ctx.islandRefs.pendantBulbMat.emissiveIntensity = 0.2 + s.hyggeLampIntensity * 2.4;
+      // Update AtmosphericSkyGLSL (#1) & WaterFresnelGLSL (#2)
+      updateSkyUniforms(ctx.shell.skyMat, atmosphere, elapsedSec);
+      updateWaterUniforms(ctx.shell.fjordWaterMat, atmosphere, elapsedSec);
 
-      ctx.shell.underCabinetLight.intensity = s.underCabinetIntensity;
-      ctx.shell.underCabinetLedMat.emissiveIntensity = 0.25 + s.hyggeLampIntensity * 2.3;
+      // Update SectionCutawayGLSL (#3) lighting uniforms
+      (ctx.shell.cutawayWallMat.uniforms.uSunDirection!.value as THREE.Vector3).set(
+        s.sunDirection.x,
+        s.sunDirection.y,
+        s.sunDirection.z
+      );
+      (ctx.shell.cutawayWallMat.uniforms.uSunColor!.value as THREE.Color).set(s.sunColorHex);
+      (ctx.shell.cutawayWallMat.uniforms.uAmbientColor!.value as THREE.Color).set(
+        nightFactor > 0.5 ? '#2d3954' : s.hemiSkyHex
+      );
 
-      ctx.shell.coveLight.intensity = s.hyggeLampIntensity * 4.2;
-      ctx.shell.coveLedMat.emissiveIntensity = 0.15 + s.hyggeLampIntensity * 2.2;
+      // Update VolumetricSunShaftGLSL (#4) streaming through West atelier mullions
+      const shaftAlpha = Math.max(0.03, s.sunbeamOpacity * 1.18) * (1 - nightFactor);
+      ctx.shell.sunbeamGroup.visible = s.hour < 19.1;
+      ctx.shell.sunbeamMat.uniforms.uTime!.value = elapsedSec;
+      ctx.shell.sunbeamMat.uniforms.uOpacity!.value = shaftAlpha;
+      (ctx.shell.sunbeamMat.uniforms.uSunColor!.value as THREE.Color).set(s.sunColorHex);
+
+      // Update FireplaceEmberGLSL (#5) animated birch embers & warm hearth glow
+      const hearthLevel = 0.68 + Math.max(s.hyggeLampIntensity, nightFactor) * 1.15;
+      ctx.shell.fireplaceEmberMat.uniforms.uTime!.value = elapsedSec;
+      ctx.shell.fireplaceEmberMat.uniforms.uIntensity!.value = hearthLevel;
+
+      // Circadian Kelvin-tuned emissive luminaires (both tiers) + 6 physical PointLights on high-gpu
+      const hyggeBoost = 0.38 + Math.max(s.hyggeLampIntensity, nightFactor) * 2.95;
+
+      ctx.islandRefs.pendantBulbMat.emissive.copy(lampTint);
+      ctx.islandRefs.pendantBulbMat.emissiveIntensity = hyggeBoost;
+      ctx.shell.loungePendantBulbMat.emissive.copy(lampTint);
+      ctx.shell.loungePendantBulbMat.emissiveIntensity = hyggeBoost;
+      ctx.shell.underCabinetLedMat.emissive.copy(lampTint);
+      ctx.shell.underCabinetLedMat.emissiveIntensity = hyggeBoost * 0.92;
+      ctx.shell.coveLedMat.emissive.copy(lampTint);
+      ctx.shell.coveLedMat.emissiveIntensity = hyggeBoost * 0.88;
+
+      if (!isSw) {
+        ctx.shell.fireplaceLight.intensity =
+          (1.05 + Math.max(s.hyggeLampIntensity, nightFactor) * 4.6) *
+          (0.94 + 0.06 * Math.sin(elapsedSec * 5.2));
+
+        ctx.islandRefs.pendantLight.color.copy(lampTint);
+        ctx.islandRefs.pendantLight.intensity = THREE.MathUtils.lerp(
+          Math.max(0.45, s.pendantPointIntensity * 1.05),
+          4.2,
+          nightFactor
+        );
+
+        ctx.shell.loungePendantLight.color.copy(lampTint);
+        ctx.shell.loungePendantLight.intensity = THREE.MathUtils.lerp(
+          Math.max(0.55, s.pendantPointIntensity * 1.15),
+          4.8,
+          nightFactor
+        );
+
+        ctx.shell.underCabinetLight.color.copy(lampTint);
+        ctx.shell.underCabinetLight.intensity = THREE.MathUtils.lerp(
+          Math.max(0.35, s.underCabinetIntensity),
+          2.6,
+          nightFactor
+        );
+
+        ctx.shell.coveLight.color.copy(lampTint);
+        ctx.shell.coveLight.intensity = THREE.MathUtils.lerp(
+          Math.max(0.35, s.hyggeLampIntensity * 2.2),
+          3.8,
+          nightFactor
+        );
+      }
 
       for (const entry of ctx.furnitureMap.values()) {
-        if (entry.floorLampLight) {
-          entry.floorLampLight.intensity = s.floorLampPointIntensity;
+        if (!isSw && entry.floorLampLight) {
+          entry.floorLampLight.color.copy(lampTint);
+          entry.floorLampLight.intensity = THREE.MathUtils.lerp(
+            Math.max(0.35, s.floorLampPointIntensity),
+            3.5,
+            nightFactor
+          );
         }
         if (entry.floorLampShadeMat) {
-          entry.floorLampShadeMat.emissiveIntensity = 0.18 + s.hyggeLampIntensity * 2.6;
+          entry.floorLampShadeMat.emissive.copy(lampTint);
+          entry.floorLampShadeMat.emissiveIntensity = hyggeBoost;
         }
       }
 
-      // 3. Live NKBA Kitchen Work-Triangle 3D Architectural Lasers (Chef Counter-Height 0.96m + Vertical Plumb Drops)
+      // 3. NKBA Kitchen Work-Triangle 3D Lasers
       ctx.nkbaLasers.group.visible = showNkbaRef.current;
       if (showNkbaRef.current) {
         const nk = nkbaRef.current;
         const envNow = envelopeRef.current;
-        // Project Fridge & Cooktop slightly forward of cabinet face so all 3 laser vertices glow 100% unobstructed
         const sW = room2DToWorld3D(nk.sinkPos.xM, nk.sinkPos.yM, envNow);
         const cW = room2DToWorld3D(nk.cooktopPos.xM, nk.cooktopPos.yM + 0.12, envNow);
         const fW = room2DToWorld3D(nk.fridgePos.xM, nk.fridgePos.yM + 0.36, envNow);
 
         const yLaser = 0.96;
-        const pSink = new THREE.Vector3(sW.x, yLaser, sW.z);
-        const pCook = new THREE.Vector3(cW.x, yLaser, cW.z);
-        const pFridge = new THREE.Vector3(fW.x, yLaser, fW.z);
+        scratch.vec3A.set(sW.x, yLaser, sW.z);
+        scratch.vec3B.set(cW.x, yLaser, cW.z);
+        scratch.vec3C.set(fW.x, yLaser, fW.z);
 
-        positionLaserTube(ctx.nkbaLasers.tubeAB, pSink, pCook);
-        positionLaserTube(ctx.nkbaLasers.tubeBC, pCook, pFridge);
-        positionLaserTube(ctx.nkbaLasers.tubeCA, pFridge, pSink);
+        positionLaserTube(ctx.nkbaLasers.tubeAB, scratch.vec3A, scratch.vec3B);
+        positionLaserTube(ctx.nkbaLasers.tubeBC, scratch.vec3B, scratch.vec3C);
+        positionLaserTube(ctx.nkbaLasers.tubeCA, scratch.vec3C, scratch.vec3A);
 
         const posAttr = ctx.nkbaLasers.fillMesh.geometry.getAttribute(
           'position'
         ) as THREE.BufferAttribute;
-        posAttr.setXYZ(0, pSink.x, yLaser - 0.01, pSink.z);
-        posAttr.setXYZ(1, pCook.x, yLaser - 0.01, pCook.z);
-        posAttr.setXYZ(2, pFridge.x, yLaser - 0.01, pFridge.z);
+        posAttr.setXYZ(0, scratch.vec3A.x, yLaser - 0.01, scratch.vec3A.z);
+        posAttr.setXYZ(1, scratch.vec3B.x, yLaser - 0.01, scratch.vec3B.z);
+        posAttr.setXYZ(2, scratch.vec3C.x, yLaser - 0.01, scratch.vec3C.z);
         posAttr.needsUpdate = true;
 
-        ctx.nkbaLasers.beaconSink.position.set(pSink.x, yLaser + 0.005, pSink.z);
-        ctx.nkbaLasers.beaconCooktop.position.set(pCook.x, yLaser + 0.005, pCook.z);
-        ctx.nkbaLasers.beaconFridge.position.set(pFridge.x, yLaser + 0.005, pFridge.z);
+        ctx.nkbaLasers.beaconSink.position.set(scratch.vec3A.x, yLaser + 0.005, scratch.vec3A.z);
+        ctx.nkbaLasers.beaconCooktop.position.set(scratch.vec3B.x, yLaser + 0.005, scratch.vec3B.z);
+        ctx.nkbaLasers.beaconFridge.position.set(scratch.vec3C.x, yLaser + 0.005, scratch.vec3C.z);
 
-        const pulse = 0.72 + 0.25 * Math.sin(elapsed * 4.0);
         const laserHex = nk.nkba.isPass ? 0x26b86a : 0xe03e2d;
         ctx.nkbaLasers.laserMat.color.setHex(laserHex);
-        ctx.nkbaLasers.laserMat.opacity = nk.nkba.isPass ? 0.94 : pulse;
         ctx.nkbaLasers.fillMat.color.setHex(laserHex);
-        ctx.nkbaLasers.fillMat.opacity = nk.nkba.isPass ? 0.16 : 0.24 * pulse;
       }
 
-      // 4. Live Selected Furniture / Kitchen Island Footprint Halo + Collision Pulse
+      // 4. Selected Furniture or Kitchen Island Footprint Halo
       const selId = selectedIdRef.current;
-      const isIslSel = islandSelectedRef.current;
+      const selSurf = selectedSurfaceRef.current;
       const envNow = envelopeRef.current;
 
       if (selId) {
@@ -1061,25 +1203,24 @@ export function Penthouse3DStage({
           const worldC = room2DToWorld3D(box.cx, box.cy, envNow);
           const isColliding = metricsRef.current.collidingInstanceIds.includes(selId);
           const isTight = !isColliding && metricsRef.current.tightInstanceIds.includes(selId);
-          const pulse = 0.55 + 0.45 * Math.sin(elapsed * 6.5);
-          const haloHex = isColliding ? 0xe03e2d : isTight ? 0xd9822b : 0x2ea366;
+          const haloHex = isColliding ? 0xe03e2d : isTight ? 0xd9822b : 0xd4a962;
 
           ctx.halo.group.visible = true;
           ctx.halo.group.position.set(worldC.x, 0, worldC.z);
-          ctx.halo.group.scale.set(box.width + 0.12, 1, box.depth + 0.12);
+          ctx.halo.group.scale.set(box.width + 0.14, 1, box.depth + 0.14);
           ctx.halo.fillMat.color.setHex(haloHex);
-          ctx.halo.fillMat.opacity = isColliding ? 0.38 * pulse : 0.2;
+          ctx.halo.fillMat.opacity = isColliding ? 0.34 : 0.18;
           ctx.halo.lineMat.color.setHex(haloHex);
         } else {
           ctx.halo.group.visible = false;
         }
-      } else if (isIslSel) {
+      } else if (selSurf === 'kitchen-island') {
         const isl = islandRef.current;
         const worldC = room2DToWorld3D(isl.xM + isl.widthM / 2, isl.yM + isl.depthM / 2, envNow);
-        const haloHex = nkbaRef.current.nkba.isPass ? 0x2ea366 : 0xe03e2d;
+        const haloHex = nkbaRef.current.nkba.isPass ? 0xd4a962 : 0xe03e2d;
         ctx.halo.group.visible = true;
         ctx.halo.group.position.set(worldC.x, 0, worldC.z);
-        ctx.halo.group.scale.set(isl.widthM + 0.14, 1, isl.depthM + 0.14);
+        ctx.halo.group.scale.set(isl.widthM + 0.16, 1, isl.depthM + 0.16);
         ctx.halo.fillMat.color.setHex(haloHex);
         ctx.halo.fillMat.opacity = 0.22;
         ctx.halo.lineMat.color.setHex(haloHex);
@@ -1087,195 +1228,132 @@ export function Penthouse3DStage({
         ctx.halo.group.visible = false;
       }
 
-      renderer.render(scene, camera);
-
-      if (advanceClock) {
-        const sample = fpsTracker.sample(nowMs);
-        if (sample) {
-          setFpsPill(sample.label);
-        }
+      // 5. Project 3D Measurement Ruler labels cleanly at low frequency
+      hudSyncCounter += 1;
+      if (hudSyncCounter % 6 === 0 && ctx.rulerTool.getPins().length > 0) {
+        const projected = ctx.rulerTool.projectAll(camera, ctx.viewportW, ctx.viewportH);
+        setProjectedRulers(projected);
       }
-    };
-
-    const animate = (nowMs: number) => {
-      if (!shouldRunRafLoop(isDocHidden, isStageVisible, pausedRef.current)) {
-        rafId = 0;
-        return;
-      }
-      renderSingleFrame(nowMs, true);
-      rafId = window.requestAnimationFrame(animate);
-    };
-
-    const syncLoopState = () => {
-      if (shouldRunRafLoop(isDocHidden, isStageVisible, pausedRef.current)) {
-        if (!rafId) {
-          lastMs = 0;
-          fpsTracker.reset();
-          rafId = window.requestAnimationFrame(animate);
-        }
-      } else {
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-        lastMs = 0;
-        fpsTracker.reset();
-        renderSingleFrame(performance.now(), false);
-        setFpsPill(formatFpsTelemetry(0, 0, true));
-      }
-    };
-
-    syncLoopRef.current = syncLoopState;
-
-    const onVisibilityChange = () => {
-      isDocHidden = document.hidden;
-      syncLoopState();
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    const intersectionObserver =
-      typeof IntersectionObserver !== 'undefined'
-        ? new IntersectionObserver(
-            (entries) => {
-              isStageVisible = entries[0]?.isIntersecting ?? true;
-              syncLoopState();
-            },
-            { threshold: 0.05 }
-          )
-        : null;
-    intersectionObserver?.observe(container);
-
-    renderSingleFrame(performance.now(), false);
-    syncLoopState();
+    });
 
     return () => {
-      syncLoopRef.current = null;
-      window.cancelAnimationFrame(rafId);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      intersectionObserver?.disconnect();
-      reducedMotionQuery?.removeEventListener?.('change', onReducedMotionChange);
-      resizeObserver.disconnect();
       window.removeEventListener('keydown', handleKeyDown);
-      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
-      renderer.domElement.removeEventListener('pointermove', handlePointerMove);
-      renderer.domElement.removeEventListener('pointerup', handlePointerUp);
-      renderer.domElement.removeEventListener('pointercancel', handlePointerUp);
-      renderer.domElement.removeEventListener('wheel', handleWheel);
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      canvas.removeEventListener('pointermove', handlePointerMove);
+      canvas.removeEventListener('pointerup', handlePointerUp);
+      canvas.removeEventListener('pointercancel', handlePointerUp);
+      canvas.removeEventListener('wheel', handleWheel);
 
       const ctx = sceneCtxRef.current;
       if (ctx) {
-        disposeObject3D(ctx.shell.shellGroup, true);
-        disposeObject3D(ctx.islandRefs.group, true);
-        disposeObject3D(ctx.furnitureRoot, true);
-        disposeObject3D(ctx.nkbaLasers.group, false);
-        disposeObject3D(ctx.halo.group, false);
-        disposeObject3D(ctx.waypointRefs.group, false);
-        ctx.shell.skyMaterial.map?.dispose();
-        ctx.shell.skyMaterial.dispose();
-        ctx.shell.sunbeamMat.map?.dispose();
-        ctx.shell.sunbeamMat.dispose();
-        ctx.shell.underCabinetLedMat.dispose();
-        ctx.shell.coveLedMat.dispose();
-        ctx.islandRefs.pendantBulbMat.dispose();
+        ctx.sectionCtrl.unregisterCutawayMaterial(ctx.shell.cutawayWallMat);
         ctx.materials.dispose();
+        ctx.runtime.dispose();
         sceneCtxRef.current = null;
       }
-      renderer.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const prevMaterialKeyRef = useRef<string>(
+    `${woodId}|${fabricId}|${activePackageId}`
+  );
+  const prevEnvelopeKeyRef = useRef<string>(
+    `${envelope.widthM.toFixed(2)}|${envelope.depthM.toFixed(2)}|${envelope.ceilingHeightM.toFixed(2)}`
+  );
+
   // ---------------------------------------------------------------------------
-  // Rebuild Shell & Materials whenever Wood Palette, Fabric, or Room Envelope changes
+  // Instant (<20ms) In-Place Material / Package Hot-Swap (ZERO geometry/shader rebuild!)
   // ---------------------------------------------------------------------------
   useEffect(() => {
     const ctx = sceneCtxRef.current;
     if (!ctx) return;
+    const matKey = `${woodId}|${fabricId}|${activePackageId}`;
+    if (prevMaterialKeyRef.current === matKey) return;
+    prevMaterialKeyRef.current = matKey;
 
     const palette = PENTHOUSE_MATERIAL_PALETTES[woodId];
     const fabric = getFabricFinish(fabricId);
-    const nextMaterials = createPenthouseMaterials(palette, fabric.swatchHex, fabric.weaveHex);
+    updatePenthouseMaterialsInPlace(
+      ctx.materials,
+      palette,
+      fabric.swatchHex,
+      fabric.weaveHex,
+      activePkgTheme,
+      ctx.shell.cutawayWallMat
+    );
+    if (ctx.runtime.renderTier === 'balanced-swiftshader') {
+      clampMaterialAnisotropyForSoftware(ctx.materials);
+    }
+    ctx.runtime.publishTelemetrySnapshot();
+  }, [woodId, fabricId, activePackageId, activePkgTheme]);
 
-    // Swap Penthouse Shell cleanly
+  // ---------------------------------------------------------------------------
+  // Structural Shell Rebuild ONLY when Room Envelope Dimensions Actually Change
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    const envKey = `${envelope.widthM.toFixed(2)}|${envelope.depthM.toFixed(2)}|${envelope.ceilingHeightM.toFixed(2)}`;
+    if (prevEnvelopeKeyRef.current === envKey) return;
+    prevEnvelopeKeyRef.current = envKey;
+
+    ctx.sectionCtrl.unregisterCutawayMaterial(ctx.shell.cutawayWallMat);
     ctx.scene.remove(ctx.shell.shellGroup);
     disposeObject3D(ctx.shell.shellGroup, true);
-    ctx.shell.skyMaterial.map?.dispose();
-    ctx.shell.skyMaterial.dispose();
-    ctx.shell.sunbeamMat.map?.dispose();
+    ctx.shell.cutawayWallMat.dispose();
+    ctx.shell.skyMat.dispose();
+    ctx.shell.fjordWaterMat.dispose();
     ctx.shell.sunbeamMat.dispose();
+    ctx.shell.fireplaceEmberMat.dispose();
+    ctx.shell.loungePendantBulbMat.dispose();
     ctx.shell.underCabinetLedMat.dispose();
     ctx.shell.coveLedMat.dispose();
 
-    const nextShell = buildPenthouseShell(envelope, nextMaterials);
+    const nextShell = buildPenthouseShell(envelope, ctx.materials, activePkgTheme);
+    if (ctx.runtime.renderTier === 'balanced-swiftshader') {
+      nextShell.fireplaceLight.parent?.remove(nextShell.fireplaceLight);
+      nextShell.loungePendantLight.parent?.remove(nextShell.loungePendantLight);
+      nextShell.underCabinetLight.parent?.remove(nextShell.underCabinetLight);
+      nextShell.coveLight.parent?.remove(nextShell.coveLight);
+    }
     ctx.scene.add(nextShell.shellGroup);
+    ctx.sectionCtrl.registerCutawayMaterial(nextShell.cutawayWallMat);
     ctx.shell = nextShell;
-    ctx.lastSkyKey = '';
 
-    // Swap Kitchen Island with updated millwork wood
-    ctx.scene.remove(ctx.islandRefs.group);
-    disposeObject3D(ctx.islandRefs.group, true);
-    ctx.islandRefs.pendantBulbMat.dispose();
-    const nextIslandRefs = buildKitchenIslandGroup(islandRef.current, nextMaterials);
-    const islW = room2DToWorld3D(
+    const islandCenter = room2DToWorld3D(
       islandRef.current.xM + islandRef.current.widthM / 2,
       islandRef.current.yM + islandRef.current.depthM / 2,
       envelope
     );
-    nextIslandRefs.group.position.set(islW.x, 0, islW.z);
-    nextIslandRefs.group.userData = { draggableKind: 'kitchen-island' };
-    ctx.scene.add(nextIslandRefs.group);
-    ctx.islandRefs = nextIslandRefs;
+    ctx.islandRefs.group.position.set(islandCenter.x, 0, islandCenter.z);
 
-    // Swap Walkthrough waypoint rings for updated envelope
-    ctx.scene.remove(ctx.waypointRefs.group);
-    disposeObject3D(ctx.waypointRefs.group, false);
-    ctx.waypointRefs = buildWaypointRings(getWalkthroughWaypoints(envelope));
-    ctx.scene.add(ctx.waypointRefs.group);
-
-    // Rebuild all placed furniture with fresh wood & fabric PBR textures
-    ctx.furnitureMap.forEach((entry) => {
-      ctx.furnitureRoot.remove(entry.group);
-      disposeObject3D(entry.group, true);
-      entry.floorLampShadeMat?.dispose();
-    });
-    ctx.furnitureMap.clear();
-
-    const prevMaterials = ctx.materials;
-    ctx.materials = nextMaterials;
-    prevMaterials.dispose();
-
-    // Repopulate furniture immediately
     for (const item of itemsRef.current) {
-      const built = buildFurniture3D(item.catalogId, nextMaterials);
-      built.group.userData = { draggableKind: 'furniture', instanceId: item.instanceId };
+      const entry = ctx.furnitureMap.get(item.instanceId);
+      if (!entry) continue;
       const box = getItemBoundingBox(item);
-      const pos = room2DToWorld3D(box.cx, box.cy, envelope);
-      built.group.position.set(pos.x, 0, pos.z);
-      built.group.rotation.y = -(item.rotation * Math.PI) / 180;
-      ctx.furnitureRoot.add(built.group);
-      ctx.furnitureMap.set(item.instanceId, {
-        instanceId: item.instanceId,
-        catalogId: item.catalogId,
-        ...built,
-      });
+      const world = room2DToWorld3D(box.cx, box.cy, envelope);
+      entry.group.position.set(world.x, 0, world.z);
+      entry.group.rotation.y = (-item.rotation * Math.PI) / 180;
     }
-    ctx.shell.diningStagingGroup.visible = !itemsRef.current.some(
-      (i) => i.catalogId === 'solid-oak-dining-table'
-    );
-  }, [woodId, fabricId, envelope]);
+
+    const hasUserDining = itemsRef.current.some((it) => it.catalogId === 'solid-oak-dining-table');
+    nextShell.diningStagingGroup.visible = !hasUserDining;
+
+    ctx.runtime.invalidateShadows();
+    ctx.runtime.publishTelemetrySnapshot();
+  }, [envelope, activePkgTheme]);
 
   // ---------------------------------------------------------------------------
-  // Sync Live Placed Furniture Positions / Additions / Deletions (60fps Fast Diff)
+  // Incremental Furniture Sync (Instant 2D CAD <-> 3D Spatial Twin Mirror)
   // ---------------------------------------------------------------------------
   useEffect(() => {
     const ctx = sceneCtxRef.current;
     if (!ctx) return;
 
-    const activeIds = new Set(items.map((i) => i.instanceId));
-
-    // Remove deleted instances
+    const currentIds = new Set(items.map((i) => i.instanceId));
     for (const [id, entry] of ctx.furnitureMap.entries()) {
-      if (!activeIds.has(id)) {
+      if (!currentIds.has(id)) {
         ctx.furnitureRoot.remove(entry.group);
         disposeObject3D(entry.group, true);
         entry.floorLampShadeMat?.dispose();
@@ -1283,7 +1361,6 @@ export function Penthouse3DStage({
       }
     }
 
-    // Add or update active instances
     for (const item of items) {
       let entry = ctx.furnitureMap.get(item.instanceId);
       if (!entry || entry.catalogId !== item.catalogId) {
@@ -1293,544 +1370,406 @@ export function Penthouse3DStage({
           entry.floorLampShadeMat?.dispose();
         }
         const built = buildFurniture3D(item.catalogId, ctx.materials);
+        if (built.floorLampLight && ctx.runtime.renderTier === 'balanced-swiftshader') {
+          built.floorLampLight.parent?.remove(built.floorLampLight);
+        }
         built.group.userData = { draggableKind: 'furniture', instanceId: item.instanceId };
         ctx.furnitureRoot.add(built.group);
         entry = {
           instanceId: item.instanceId,
           catalogId: item.catalogId,
-          ...built,
+          group: built.group,
+          floorLampLight: built.floorLampLight,
+          floorLampShadeMat: built.floorLampShadeMat,
         };
         ctx.furnitureMap.set(item.instanceId, entry);
       }
 
       const box = getItemBoundingBox(item);
-      const worldCenter = room2DToWorld3D(box.cx, box.cy, envelope);
-      entry.group.position.set(worldCenter.x, 0, worldCenter.z);
-      entry.group.rotation.y = -(item.rotation * Math.PI) / 180;
+      const world = room2DToWorld3D(box.cx, box.cy, envelope);
+      entry.group.position.set(world.x, 0, world.z);
+      entry.group.rotation.y = (-item.rotation * Math.PI) / 180;
     }
 
-    // Hide architectural staged dining set if user places catalog dining table
-    ctx.shell.diningStagingGroup.visible = !items.some(
-      (i) => i.catalogId === 'solid-oak-dining-table'
-    );
+    ctx.shell.diningStagingGroup.visible = !items.some((it) => it.catalogId === 'solid-oak-dining-table');
+    ctx.runtime.invalidateShadows();
+    ctx.runtime.publishTelemetrySnapshot();
   }, [items, envelope]);
 
-  // Sync Kitchen Island 3D Transform
+  // Sync Kitchen Island position
   useEffect(() => {
     const ctx = sceneCtxRef.current;
     if (!ctx) return;
-    const islWorld = room2DToWorld3D(
+    const center = room2DToWorld3D(
       island.xM + island.widthM / 2,
       island.yM + island.depthM / 2,
       envelope
     );
-    ctx.islandRefs.group.position.set(islWorld.x, 0, islWorld.z);
+    ctx.islandRefs.group.position.set(center.x, 0, center.z);
+    ctx.runtime.invalidateShadows();
   }, [island, envelope]);
 
+  // Invalidate shadows cleanly when diurnal hour or cutaway height shifts
   useEffect(() => {
-    syncLoopRef.current?.();
-  }, [isPaused]);
+    sceneCtxRef.current?.runtime.invalidateShadows();
+  }, [solarHour, cutawayHeightM]);
 
+  // Sync 3D MeasurementRulerTool lines whenever measurements array changes
   useEffect(() => {
-    if (resetSignal > 0) {
-      setCameraMode('isometric');
-      const pose = getCameraPresetPose('isometric', envelopeRef.current);
-      const rigNow = camRigRef.current;
-      const target = new THREE.Vector3(...pose.target);
-      const pos = new THREE.Vector3(...pose.position);
-      const offset = pos.clone().sub(target);
-      const radius = offset.length();
-      rigNow.desiredOrbitTarget.copy(target);
-      rigNow.desiredOrbitRadius = radius;
-      rigNow.desiredOrbitPhi = Math.acos(
-        THREE.MathUtils.clamp(offset.y / Math.max(0.01, radius), -0.99, 0.99)
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.rulerTool.clear();
+    for (const m of measurements) {
+      const a = room2DToWorld3D(m.start.xM, m.start.yM, envelope);
+      const b = room2DToWorld3D(m.end.xM, m.end.yM, envelope);
+      ctx.rulerTool.addPin(
+        [a.x, 0.06, a.z],
+        [b.x, 0.06, b.z],
+        formatRulerLength(m.lengthM, measurementUnit)
       );
-      rigNow.desiredOrbitTheta = Math.atan2(offset.x, offset.z);
-      rigNow.desiredFov = pose.fov;
     }
-  }, [resetSignal]);
+    if (measurements.length === 0) {
+      setProjectedRulers([]);
+    } else {
+      setProjectedRulers(
+        ctx.rulerTool.projectAll(
+          ctx.camera,
+          ctx.viewportW,
+          ctx.viewportH,
+          measurementUnit === 'imperial' ? 'ft' : 'm'
+        )
+      );
+    }
+  }, [measurements, measurementUnit, envelope]);
 
-  const handleResetIsland = () => {
-    setIsland(getDefaultKitchenIsland(envelope));
-    setIslandSelected(false);
+  const handleSelectCamera = (preset: CameraPresetId) => {
+    onChangeCameraMode(preset);
+    if (preset === 'evening-hygge') {
+      onChangeSolarHour(20.5);
+    } else if (preset === 'window-daylight-pov') {
+      onChangeSolarHour(9.0);
+    } else if (preset === 'living-lounge' && solarHour >= 19.2) {
+      onChangeSolarHour(16.5);
+    }
   };
 
-  const isNightMood = solar.moodId === 'hygge-night';
-  const selectedItem = items.find((i) => i.instanceId === selectedId) ?? null;
-  const selectedSize = selectedItem
-    ? getEffectiveSize(selectedItem.catalogId, selectedItem.rotation)
-    : null;
+  const selectedSurfaceMeta = selectedSurface ? getArchitecturalSurface(selectedSurface) : null;
 
   return (
-    <div className="flex flex-col gap-3">
-      {/* Main 60fps Three.js Architectural Viewport */}
-      <div
-        className="relative overflow-hidden rounded-2xl border"
-        style={{
-          backgroundColor: isNightMood ? '#101521' : 'var(--surface)',
-          borderColor: 'var(--border)',
-          boxShadow: 'var(--shadow-soft)',
-        }}
-      >
-        {/* Top Floating Glass Architectural Camera & Telemetry Bar */}
-        <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-10 flex flex-wrap items-center justify-between gap-2">
-          {/* Camera Preset Switcher */}
+    <div
+      className="relative flex h-full w-full flex-col overflow-hidden bg-[#141210]"
+      data-testid="penthouse-3d-stage"
+    >
+      {/* Full-Bleed Live WebGL 3D Canvas Viewport */}
+      <div className="relative h-full w-full flex-1 overflow-hidden">
+        {webglError ? (
+          <div className="flex h-full w-full flex-col items-center justify-center p-8 text-center text-[#f4efe6]">
+            <p className="font-display text-2xl font-medium">
+              {lang === 'vi' ? 'Không thể khởi tạo WebGL 3D' : 'WebGL 3D Context Unavailable'}
+            </p>
+            <p className="mt-2 max-w-md text-xs text-[#c9bfb2]">
+              {lang === 'vi'
+                ? 'Trình duyệt hiện chưa bật tăng tốc đồ họa WebGL. Bạn vẫn có thể sử dụng đầy đủ Mặt bằng 2D CAD và Dự toán BOQ.'
+                : 'Hardware or software WebGL is currently disabled. All 2D CAD, package pricing, and BOQ modules remain active.'}
+            </p>
+          </div>
+        ) : (
+          <div ref={mountRef} className="absolute inset-0 h-full w-full" />
+        )}
+
+        {/* Unified Responsive Top HUD Bar (Zero Overlap at 390px & 1440px, >= 12:1 Contrast) */}
+        <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-10 flex flex-wrap items-start justify-between gap-1.5 sm:inset-x-3 sm:top-3">
+          {/* Left Architectural Telemetry Badges */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className="font-mono-tech inline-flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1 text-[9px] font-semibold tracking-[0.11em] uppercase text-[#f8f4ed] shadow-sm sm:gap-1.5 sm:px-3 sm:text-[10px]"
+              style={{ backgroundColor: 'rgba(16, 14, 12, 0.9)' }}
+            >
+              <SunIcon className="h-3 w-3 text-[#f0b467]" />
+              <span>{solar.formattedTime}</span>
+              <span className="opacity-50">|</span>
+              <span>{solar.indoorLux} lx</span>
+              <span className="hidden opacity-50 sm:inline">|</span>
+              <span className="hidden sm:inline">{kelvin}K</span>
+            </span>
+
+            <span
+              className="font-mono-tech hidden items-center gap-1.5 rounded-full border border-white/15 px-3 py-1 text-[10px] font-medium tracking-[0.12em] uppercase text-[#ebe4d8] shadow-sm md:inline-flex"
+              style={{ backgroundColor: 'rgba(16, 14, 12, 0.88)' }}
+            >
+              <span>
+                {envelope.widthM.toFixed(1)}×{envelope.depthM.toFixed(1)}m Loft
+              </span>
+              <span className="opacity-50">|</span>
+              <span>{metrics.circulationRatioPct.toFixed(0)}% Flow</span>
+            </span>
+
+            {selectedSurfaceMeta && (
+              <span
+                className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border border-[#d4a962]/60 px-2.5 py-1 text-[9px] font-semibold tracking-[0.1em] uppercase text-[#f8e6c1] shadow-sm sm:px-3 sm:text-[10px]"
+                style={{ backgroundColor: 'rgba(26, 21, 15, 0.94)' }}
+              >
+                <CheckIcon className="h-3 w-3 text-[#d4a962]" />
+                <span>{lang === 'vi' ? selectedSurfaceMeta.nameVi : selectedSurfaceMeta.nameEn}</span>
+              </span>
+            )}
+          </div>
+
+          {/* Right Precision Tool Toggles (Fixed positions: zero layout shift on cutaway toggle) */}
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="toggle-3d-ruler-btn"
+                onClick={() => {
+                  setPendingRulerStart(null);
+                  onToggleRulerMode();
+                }}
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[9px] font-semibold tracking-[0.09em] uppercase shadow-sm transition-colors cursor-pointer sm:gap-1.5 sm:px-2.5 sm:text-[10px]"
+                style={
+                  rulerMode
+                    ? {
+                        backgroundColor: 'rgba(205, 154, 82, 0.96)',
+                        borderColor: '#f3d49b',
+                        color: '#14110d',
+                      }
+                    : {
+                        backgroundColor: 'rgba(16, 14, 12, 0.9)',
+                        borderColor: 'rgba(255,255,255,0.16)',
+                        color: '#f5f0e7',
+                      }
+                }
+              >
+                <TriangleRulerIcon className="h-3 w-3" />
+                <span>{rulerMode ? (lang === 'vi' ? 'Đang Đo' : 'Ruler On') : lang === 'vi' ? 'Thước' : 'Ruler'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="toggle-nkba-lasers-btn"
+                onClick={() => setShowNkbaLasers((v) => !v)}
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[9px] font-semibold tracking-[0.09em] uppercase shadow-sm transition-colors cursor-pointer sm:gap-1.5 sm:px-2.5 sm:text-[10px]"
+                style={
+                  showNkbaLasers
+                    ? {
+                        backgroundColor: 'rgba(42, 145, 92, 0.94)',
+                        borderColor: '#7ce5ad',
+                        color: '#081b11',
+                      }
+                    : {
+                        backgroundColor: 'rgba(16, 14, 12, 0.9)',
+                        borderColor: 'rgba(255,255,255,0.16)',
+                        color: '#f5f0e7',
+                      }
+                }
+              >
+                <LampBulbIcon className="h-3 w-3" />
+                <span>NKBA {nkbaAnalysis.nkba.perimeterM.toFixed(1)}m</span>
+              </button>
+            </div>
+
+            {isCutawayCamera(cameraMode) && (
+              <div
+                className="hidden items-center gap-2 rounded-full border border-white/15 px-3 py-1 text-[10px] text-[#f5f0e7] shadow-sm sm:flex"
+                style={{ backgroundColor: 'rgba(16, 14, 12, 0.92)' }}
+              >
+                <span className="font-mono-tech uppercase tracking-wider text-[#d4a962]">
+                  Cut {cutawayHeightM.toFixed(2)}m
+                </span>
+                <input
+                  type="range"
+                  min={0.35}
+                  max={3.1}
+                  step={0.05}
+                  value={cutawayHeightM}
+                  onChange={(e) => onChangeCutawayHeightM(Number(e.target.value))}
+                  aria-label="Section Cutaway Height Meters"
+                  className="w-20 accent-[#d4a962] cursor-pointer"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Ruler Mode Instruction Banner */}
+        {rulerMode && (
           <div
-            className="pointer-events-auto inline-flex flex-wrap items-center gap-1 rounded-full border p-1 backdrop-blur-md"
-            style={{
-              backgroundColor: isNightMood
-                ? 'rgba(13, 19, 32, 0.78)'
-                : 'rgba(255, 253, 249, 0.86)',
-              borderColor: isNightMood ? 'rgba(255,255,255,0.14)' : 'rgba(140,106,74,0.22)',
-            }}
+            className="pointer-events-none absolute top-14 left-1/2 z-10 -translate-x-1/2 rounded-full border border-[#d4a962]/70 px-4 py-1.5 font-mono-tech text-[11px] font-semibold text-[#fcebc8] backdrop-blur-md"
+            style={{ backgroundColor: 'rgba(20, 16, 12, 0.9)' }}
           >
+            {pendingRulerStart
+              ? lang === 'vi'
+                ? `Điểm A (${pendingRulerStart.xM.toFixed(2)}m, ${pendingRulerStart.yM.toFixed(2)}m) — Nhấp Điểm B trên sàn`
+                : `Point A (${pendingRulerStart.xM.toFixed(2)}m, ${pendingRulerStart.yM.toFixed(2)}m) — Click Point B on floor`
+              : lang === 'vi'
+                ? 'Nhấp 2 điểm bất kỳ trên sàn 3D để đo kích thước thực'
+                : 'Click any 2 points on the 3D floor to measure distance'}
+          </div>
+        )}
+
+        {/* 3D-to-2D Projected Measurement Ruler Vector Lines & Badges */}
+        {projectedRulers.length > 0 && (
+          <svg
+            className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+            aria-hidden="true"
+          >
+            {projectedRulers.map((pm) =>
+              pm.visible ? (
+                <g key={`line-${pm.id}`}>
+                  <line
+                    x1={pm.start2D.x}
+                    y1={pm.start2D.y}
+                    x2={pm.end2D.x}
+                    y2={pm.end2D.y}
+                    stroke="#e7bd73"
+                    strokeWidth="2"
+                    strokeDasharray="6 4"
+                  />
+                  <circle cx={pm.start2D.x} cy={pm.start2D.y} r="4" fill="#e7bd73" />
+                  <circle cx={pm.end2D.x} cy={pm.end2D.y} r="4" fill="#e7bd73" />
+                </g>
+              ) : null
+            )}
+          </svg>
+        )}
+        {projectedRulers.map((pm) =>
+          pm.visible ? (
+            <div
+              key={pm.id}
+              className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#e0b86e] px-2.5 py-0.5 font-mono-tech text-[10px] font-bold text-[#fff8ea] shadow-lg"
+              style={{
+                left: `${pm.midpoint2D[0]}px`,
+                top: `${pm.midpoint2D[1]}px`,
+                backgroundColor: 'rgba(18, 15, 11, 0.92)',
+              }}
+            >
+              {pm.label}
+            </div>
+          ) : null
+        )}
+
+        {/* Live 3D Drag AABB Collision / Clearance Pill */}
+        {dragFeedback && (
+          <div
+            className="pointer-events-none absolute top-14 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-semibold shadow-xl backdrop-blur-md"
+            style={
+              dragFeedback.status === 'collision'
+                ? { backgroundColor: 'rgba(165, 36, 26, 0.94)', borderColor: '#ff9c92', color: '#fff' }
+                : dragFeedback.status === 'tight'
+                  ? { backgroundColor: 'rgba(180, 96, 20, 0.94)', borderColor: '#ffd08f', color: '#fff' }
+                  : { backgroundColor: 'rgba(26, 112, 66, 0.94)', borderColor: '#8df0b8', color: '#fff' }
+            }
+          >
+            {dragFeedback.status === 'clear' ? (
+              <CheckIcon className="h-3.5 w-3.5" />
+            ) : (
+              <AlertTriangleIcon className="h-3.5 w-3.5" />
+            )}
+            <span>{dragFeedback.label}:</span>
+            <span className="font-mono-tech">{dragFeedback.detail}</span>
+          </div>
+        )}
+
+        {/* Bottom Floating Lighting / Camera / Cutaway Dock (All-Lighting High Contrast) */}
+        <div
+          className="absolute inset-x-2 bottom-2 z-10 flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-white/15 px-2.5 py-1.5 shadow-lg sm:inset-x-3 sm:bottom-3 sm:gap-2 sm:px-3 sm:py-2"
+          style={{ backgroundColor: 'rgba(16, 14, 12, 0.91)' }}
+          data-testid="loft-bottom-dock"
+        >
+          {/* 5 Architectural Camera & Cutaway Modes */}
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Loft Camera Views">
             {(
               [
-                {
-                  id: 'isometric',
-                  shortEn: '3D Model',
-                  shortVi: '3D',
-                  labelEn: 'Isometric Dollhouse',
-                  labelVi: 'Mô Hình 3D',
-                },
-                {
-                  id: 'walkthrough',
-                  shortEn: 'POV',
-                  shortVi: 'POV',
-                  labelEn: 'Walkthrough POV',
-                  labelVi: 'Góc Nhìn Người',
-                },
-                {
-                  id: 'kitchen',
-                  shortEn: 'Kitchen',
-                  shortVi: 'Bếp',
-                  labelEn: 'Kitchen Triangle',
-                  labelVi: 'Tam Giác Bếp',
-                },
+                { id: 'living-lounge', en: 'Living Lounge', vi: 'Phòng Khách' },
+                { id: 'kitchen-island', en: 'Kitchen Island', vi: 'Đảo Bếp' },
+                { id: 'dollhouse-cutaway', en: 'Dollhouse Cutaway', vi: 'Mặt Cắt 3D' },
+                { id: 'window-daylight-pov', en: 'Window Daylight POV', vi: 'Góc Cửa Sổ' },
+                { id: 'evening-hygge', en: 'Evening Hygge', vi: 'Đêm Hygge' },
               ] as const
             ).map((cam) => {
-              const active = cameraMode === cam.id;
+              const active =
+                cameraMode === cam.id ||
+                (cam.id === 'dollhouse-cutaway' && cameraMode === 'isometric') ||
+                (cam.id === 'kitchen-island' && cameraMode === 'kitchen') ||
+                (cam.id === 'window-daylight-pov' && cameraMode === 'walkthrough');
               return (
                 <button
                   key={cam.id}
                   type="button"
-                  data-camera-mode={cam.id}
-                  onClick={() => setCameraMode(cam.id)}
-                  className="font-mono-tech whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-semibold tracking-[0.09em] uppercase transition-all sm:px-3"
+                  data-testid={`camera-preset-${cam.id}`}
+                  onClick={() => handleSelectCamera(cam.id)}
+                  className="font-mono-tech rounded-full px-2 py-0.5 text-[9px] font-semibold tracking-[0.06em] uppercase transition-all cursor-pointer sm:px-2.5 sm:py-1 sm:text-[10px]"
                   style={
                     active
-                      ? {
-                          backgroundColor: 'var(--btn-primary-bg)',
-                          color: 'var(--btn-primary-ink)',
-                        }
-                      : {
-                          color: isNightMood ? '#e4ddd2' : 'var(--ink-muted)',
-                        }
+                      ? { backgroundColor: '#d4a962', color: '#14110c' }
+                      : { color: '#ece5d9', backgroundColor: 'rgba(255,255,255,0.06)' }
                   }
                 >
-                  <span className="sm:hidden">{lang === 'vi' ? cam.shortVi : cam.shortEn}</span>
-                  <span className="hidden sm:inline">{lang === 'vi' ? cam.labelVi : cam.labelEn}</span>
+                  {lang === 'vi' ? cam.vi : cam.en}
                 </button>
               );
             })}
           </div>
 
-          {/* Right: Live Solar Telemetry, FPS Pill & NKBA Laser Toggle */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-            <div
-              data-testid="penthouse-fps-pill"
-              aria-live="off"
-              className="font-mono-tech hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold tabular-nums backdrop-blur-md"
-              style={{
-                backgroundColor: isNightMood
-                  ? 'rgba(13, 19, 32, 0.82)'
-                  : 'rgba(255, 253, 249, 0.86)',
-                borderColor: isNightMood ? 'rgba(255,255,255,0.16)' : 'rgba(140,106,74,0.22)',
-                color: isNightMood ? '#9de2be' : 'var(--sage)',
-              }}
-            >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{
-                  backgroundColor: isPaused ? '#d9822b' : '#2e9b63',
-                }}
-              />
-              <span ref={fpsPillRef}>60 FPS · 16.7ms</span>
-            </div>
-
-            <button
-              type="button"
-              data-testid="penthouse-play-pause-btn"
-              onClick={handleTogglePause}
-              title={isPaused ? 'Resume 3D Render (Space)' : 'Pause 3D Render (Space)'}
-              className="font-mono-tech inline-flex items-center rounded-full border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider backdrop-blur-md transition-all cursor-pointer"
-              style={{
-                backgroundColor: isPaused
-                  ? 'rgba(202, 122, 34, 0.9)'
-                  : isNightMood
-                    ? 'rgba(13, 19, 32, 0.78)'
-                    : 'rgba(255, 253, 249, 0.86)',
-                borderColor: isPaused ? 'transparent' : 'var(--border-strong)',
-                color: isPaused ? '#fffdf9' : isNightMood ? '#e4ddd2' : 'var(--ink-muted)',
-              }}
-            >
-              {isPaused ? (lang === 'vi' ? 'Chạy' : 'Play') : (lang === 'vi' ? 'Dừng' : 'Pause')}
-            </button>
-
-            <div
-              className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium backdrop-blur-md"
-              style={{
-                backgroundColor: isNightMood
-                  ? 'rgba(13, 19, 32, 0.82)'
-                  : 'rgba(255, 253, 249, 0.86)',
-                borderColor: isNightMood ? 'rgba(255,190,112,0.35)' : 'rgba(140,106,74,0.22)',
-                color: isNightMood ? '#f4e6cf' : 'var(--ink)',
-              }}
-            >
-              {isNightMood ? (
-                <LampBulbIcon className="h-3.5 w-3.5 text-[#ffb862]" />
-              ) : (
-                <SunIcon className="h-3.5 w-3.5 text-[#c77d33]" />
-              )}
-              <span>{solar.formattedTime}</span>
-              <span className="opacity-45">·</span>
-              <span>{solar.kelvin}K</span>
-              <span className="hidden opacity-45 sm:inline">·</span>
-              <span className="hidden sm:inline">{solar.indoorLux} lx</span>
-            </div>
-
-            <button
-              type="button"
-              data-testid="nkba-lasers-toggle"
-              onClick={() => setShowNkbaLasers((prev) => !prev)}
-              className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase backdrop-blur-md transition-all"
-              style={{
-                backgroundColor: showNkbaLasers
-                  ? nkbaAnalysis.nkba.isPass
-                    ? 'rgba(46, 155, 99, 0.9)'
-                    : 'rgba(220, 61, 42, 0.92)'
-                  : isNightMood
-                    ? 'rgba(13, 19, 32, 0.78)'
-                    : 'rgba(255, 253, 249, 0.84)',
-                borderColor: showNkbaLasers ? 'transparent' : 'var(--border-strong)',
-                color: showNkbaLasers ? '#fffdf9' : isNightMood ? '#ddd5c8' : 'var(--ink-muted)',
-              }}
-            >
-              <TriangleRulerIcon className="h-3.5 w-3.5" />
-              <span>
-                NKBA {nkbaAnalysis.nkba.perimeterM.toFixed(2)}m
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* Live Drag / AABB Collision Toast */}
-        {dragFeedback && (
-          <div className="pointer-events-none absolute inset-x-0 top-14 z-10 flex justify-center px-3">
-            <div
-              className="font-mono-tech inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-[#fffdf9] shadow-lg backdrop-blur-md"
-              style={{
-                backgroundColor:
-                  dragFeedback.status === 'collision'
-                    ? 'rgba(210, 52, 36, 0.94)'
-                    : dragFeedback.status === 'tight'
-                      ? 'rgba(202, 122, 34, 0.94)'
-                      : 'rgba(44, 134, 88, 0.92)',
-              }}
-            >
-              {dragFeedback.status === 'collision' ? (
-                <AlertTriangleIcon className="h-3.5 w-3.5" />
-              ) : (
-                <CheckIcon className="h-3.5 w-3.5" />
-              )}
-              <span>{dragFeedback.label}</span>
-              <span className="opacity-70">·</span>
-              <span>{dragFeedback.detail}</span>
-            </div>
-          </div>
-        )}
-
-        {/* WebGL Canvas Mount */}
-        <div
-          ref={mountRef}
-          className="relative h-[360px] w-full cursor-grab active:cursor-grabbing sm:h-[460px] lg:h-[505px]"
-        >
-          {webglError && (
-            <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-              <p className="font-display text-xl font-medium">
-                {lang === 'vi'
-                  ? 'Trình duyệt chưa bật WebGL tăng tốc phần cứng'
-                  : 'WebGL Hardware Acceleration Unavailable'}
-              </p>
-              <p className="mt-2 max-w-md text-xs text-[var(--ink-muted)]">
-                {lang === 'vi'
-                  ? 'Chuyển sang tab Mặt Bằng 2D CAD bên trên để tiếp tục bố trí nội thất.'
-                  : 'Switch to 2D Architectural CAD above to continue planning your layout.'}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* Bottom Overlay inside Canvas: Walkthrough Waypoints OR Subtle Interaction Hint */}
-        <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-10 flex flex-wrap items-end justify-between gap-2">
-          {cameraMode === 'walkthrough' ? (
-            <div
-              className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-full border p-1 backdrop-blur-md"
-              style={{
-                backgroundColor: isNightMood
-                  ? 'rgba(13, 19, 32, 0.8)'
-                  : 'rgba(255, 253, 249, 0.88)',
-                borderColor: isNightMood ? 'rgba(255,255,255,0.14)' : 'rgba(140,106,74,0.22)',
-              }}
-            >
-              {waypoints.map((wp) => {
-                const active = activeWaypointId === wp.id;
+          {/* Circadian Lighting Presets + Smooth Scrubber */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1">
+              {CIRCADIAN_QUICK_STOPS.map((stop) => {
+                const isNear = Math.abs(solarHour - stop.hour) < 0.75;
                 return (
                   <button
-                    key={wp.id}
+                    key={stop.id}
                     type="button"
-                    data-waypoint-id={wp.id}
-                    onClick={() => setActiveWaypointId(wp.id)}
-                    className="font-mono-tech rounded-full px-2.5 py-1 text-[10px] font-medium transition-colors"
+                    data-testid={`solar-preset-${stop.id}`}
+                    onClick={() => onChangeSolarHour(stop.hour)}
+                    className="font-mono-tech rounded-full border px-2 py-0.5 text-[9px] font-medium transition-colors cursor-pointer sm:text-[10px]"
                     style={
-                      active
+                      isNear
                         ? {
-                            backgroundColor: 'var(--btn-primary-bg)',
-                            color: 'var(--btn-primary-ink)',
+                            backgroundColor: 'rgba(244, 189, 108, 0.24)',
+                            borderColor: '#e7b46a',
+                            color: '#fff4df',
                           }
                         : {
-                            color: isNightMood ? '#e4ddd2' : 'var(--ink-muted)',
+                            backgroundColor: 'transparent',
+                            borderColor: 'rgba(255,255,255,0.16)',
+                            color: '#d6cdc0',
                           }
                     }
                   >
-                    {lang === 'vi' ? wp.labelVi : wp.labelEn}
+                    {stop.time} <span className="hidden sm:inline">{lang === 'vi' ? stop.vi : stop.en}</span>
                   </button>
                 );
               })}
             </div>
-          ) : (
-            <div
-              className="font-mono-tech hidden rounded-full border px-3 py-1 text-[10px] backdrop-blur-md sm:inline-flex"
-              style={{
-                backgroundColor: isNightMood
-                  ? 'rgba(13, 19, 32, 0.72)'
-                  : 'rgba(255, 253, 249, 0.84)',
-                borderColor: isNightMood ? 'rgba(255,255,255,0.12)' : 'rgba(140,106,74,0.2)',
-                color: isNightMood ? '#dcd4c8' : 'var(--ink-muted)',
-              }}
-            >
-              {lang === 'vi'
-                ? 'Kéo trực tiếp đồ nội thất hoặc Đảo Bếp trên sàn · Kéo nền để xoay 3D'
-                : 'Drag any 3D furniture or Kitchen Island directly on floor · Drag backdrop to orbit'}
-            </div>
-          )}
 
-          {/* Envelope Dimension & Hygge Lamp Status Pill */}
-          <div
-            className="font-mono-tech inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[10px] backdrop-blur-md"
-            style={{
-              backgroundColor: isNightMood
-                ? 'rgba(13, 19, 32, 0.78)'
-                : 'rgba(255, 253, 249, 0.86)',
-              borderColor: isNightMood ? 'rgba(255,184,98,0.3)' : 'rgba(140,106,74,0.2)',
-              color: isNightMood ? '#f4dfc0' : 'var(--ink-muted)',
-            }}
-          >
-            <span>
-              {envelope.widthM.toFixed(1)}×{envelope.depthM.toFixed(1)}m
-            </span>
-            {solar.hyggeLampIntensity > 0.15 && (
-              <>
-                <span className="opacity-40">·</span>
-                <span className="inline-flex items-center gap-1 text-[#d98732] font-semibold">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#ffb862]" />
-                  2700K HYGGE {Math.round(solar.hyggeLampIntensity * 100)}%
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Docked Scandinavian Lighting, Material Palette & NKBA Console */}
-      <div
-        className="rounded-2xl border p-4"
-        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-      >
-        {/* Row 1: Real-Time Solar Shadow Scrubber + Quick Mood Pills */}
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[var(--walnut)]"
-              style={{ backgroundColor: 'var(--walnut-soft)', borderColor: 'var(--border)' }}
-            >
-              {isNightMood ? <LampBulbIcon className="h-4 w-4" /> : <SunIcon className="h-4 w-4" />}
-            </span>
-            <div>
-              <p className="font-mono-tech text-[10px] font-semibold tracking-[0.16em] uppercase text-[var(--walnut)]">
-                {lang === 'vi'
-                  ? 'Thanh Trượt Ánh Nắng & Bóng Đổ 3D Thời Gian Thực'
-                  : 'Real-Time Solar Shadow & 2700K Hygge Scrubber'}
-              </p>
-              <p className="font-mono-tech text-xs text-[var(--ink-muted)]">
-                {solar.formattedTime} · {solar.elevationDeg >= 0 ? `ALT ${solar.elevationDeg.toFixed(0)}°` : 'TWILIGHT'} ·{' '}
-                {solar.kelvin}K · {solar.indoorLux} lx
-              </p>
+            <div className="hidden items-center gap-1.5 sm:flex">
+              <input
+                type="range"
+                data-testid="solar-hour-slider"
+                aria-label={lang === 'vi' ? 'Giờ chiếu nắng Bắc Âu' : 'Nordic Solar Hour'}
+                min={MIN_SOLAR_HOUR}
+                max={MAX_SOLAR_HOUR}
+                step={0.25}
+                value={solarHour}
+                onChange={(e) => onChangeSolarHour(Number(e.target.value))}
+                className="w-24 accent-[#e2b066] sm:w-28 cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeCameraMode('living-lounge');
+                  onChangeSolarHour(16.5);
+                }}
+                aria-label="Reset camera and daylight"
+                title={lang === 'vi' ? 'Đặt lại góc nhìn chuẩn' : 'Reset hero framing'}
+                className="flex h-6 w-6 items-center justify-center rounded-full border border-white/15 text-[#ece5d9] hover:border-[#d4a962] hover:text-[#d4a962] cursor-pointer"
+              >
+                <RotateCwIcon className="h-3 w-3" />
+              </button>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {SOLAR_MOOD_PRESETS.map((preset) => {
-              const active = Math.abs(solarHour - preset.hour) < 0.35;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  data-solar-mood={preset.id}
-                  onClick={() => setSolarHour(preset.hour)}
-                  className="font-mono-tech rounded-full border px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase transition-all"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--btn-primary-bg)',
-                          borderColor: 'var(--btn-primary-bg)',
-                          color: 'var(--btn-primary-ink)',
-                        }
-                      : {
-                          backgroundColor: 'var(--bg)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--ink-muted)',
-                        }
-                  }
-                >
-                  {lang === 'vi' ? preset.labelVi : preset.labelEn} {preset.badgeTime}
-                </button>
-              );
-            })}
-          </div>
         </div>
-
-        {/* Continuous Solar Scrubber Slider */}
-        <div className="mt-3.5">
-          <input
-            type="range"
-            data-testid="solar-hour-slider"
-            aria-label="Solar Time of Day Scrubber"
-            min={MIN_SOLAR_HOUR}
-            max={MAX_SOLAR_HOUR}
-            step={0.05}
-            value={solarHour}
-            onChange={(e) => setSolarHour(Number(e.target.value))}
-            className="atelier-range"
-          />
-          <div className="font-mono-tech mt-1.5 flex justify-between text-[10px] text-[var(--ink-faint)]">
-            <span>06:00 DAWN</span>
-            <span>12:30 ZENITH</span>
-            <span>17:30 GOLDEN HOUR</span>
-            <span>21:00 HYGGE NIGHT</span>
-          </div>
-        </div>
-
-        {/* Row 2: Instant 3D Material Palette Switcher + Live NKBA Triangle Telemetry */}
-        <div
-          className="mt-4 flex flex-col gap-3 border-t pt-3.5 lg:flex-row lg:items-center lg:justify-between"
-          style={{ borderColor: 'var(--border)' }}
-        >
-          {/* Material Palette Switcher right on the 3D Stage */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono-tech text-[10px] font-semibold tracking-[0.14em] uppercase text-[var(--ink-faint)]">
-              {lang === 'vi' ? 'Hệ Gỗ 3D' : '3D Wood Palette'}:
-            </span>
-            {(
-              ['danish-white-oak', 'japanese-ash', 'smoked-walnut'] as PenthousePaletteId[]
-            ).map((pid) => {
-              const pal = PENTHOUSE_MATERIAL_PALETTES[pid];
-              const active = woodId === pid;
-              return (
-                <button
-                  key={pid}
-                  type="button"
-                  data-palette-id={pid}
-                  onClick={() => onSelectWood(pid)}
-                  className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--walnut-soft)',
-                          borderColor: 'var(--walnut)',
-                          color: 'var(--ink)',
-                        }
-                      : {
-                          backgroundColor: 'var(--bg)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--ink-muted)',
-                        }
-                  }
-                >
-                  <span
-                    className="h-3 w-3 rounded-full border"
-                    style={{ backgroundColor: pal.swatchHex, borderColor: 'var(--border-strong)' }}
-                  />
-                  <span>{lang === 'vi' ? pal.labelVi : pal.labelEn}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Live NKBA Work-Triangle Laser Readout */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="font-mono-tech inline-flex flex-wrap items-center gap-1.5 rounded-full border px-3 py-1 text-[10px]"
-              style={{
-                backgroundColor: nkbaAnalysis.nkba.isPass
-                  ? 'var(--sage-soft)'
-                  : 'var(--terracotta-soft)',
-                borderColor: nkbaAnalysis.nkba.isPass ? 'var(--sage)' : 'var(--terracotta)',
-                color: nkbaAnalysis.nkba.isPass ? 'var(--sage)' : 'var(--terracotta)',
-              }}
-            >
-              <span className="font-semibold">{nkbaAnalysis.nkba.verdict}</span>
-              <span>·</span>
-              <span>
-                {nkbaAnalysis.nkba.legs.map((l) => `${l.lengthM.toFixed(2)}m`).join(' / ')}
-              </span>
-              <span>·</span>
-              <span className="font-semibold">Σ {nkbaAnalysis.nkba.perimeterM.toFixed(2)}m</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleResetIsland}
-              className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-medium uppercase text-[var(--ink-muted)] transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)]"
-              style={{ backgroundColor: 'var(--bg)' }}
-              title="Reset Kitchen Island to NKBA Optimal Position"
-            >
-              <RotateCwIcon className="h-3 w-3" />
-              <span>{lang === 'vi' ? 'Chuẩn Đảo Bếp' : 'Reset Island'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Subtle Selection Status Hint when Kitchen Island is selected */}
-        {islandSelected && !selectedItem && (
-          <p className="font-mono-tech mt-2.5 text-[11px] text-[var(--walnut)]">
-            {lang === 'vi'
-              ? `Đang chọn Đảo Bếp Đá Travertine (${island.xM.toFixed(2)}m, ${island.yM.toFixed(2)}m) — Kéo trực tiếp trên sàn 3D để kiểm tra tia laser tam giác bếp NKBA.`
-              : `Limestone Kitchen Island selected (${island.xM.toFixed(2)}m, ${island.yM.toFixed(2)}m) — Drag on the 3D floor to live-test NKBA work-triangle lasers.`}
-          </p>
-        )}
-        {selectedItem && selectedSize && (
-          <p className="font-mono-tech mt-2.5 text-[11px] text-[var(--ink-faint)]">
-            {lang === 'vi' ? 'Đang chọn trên sàn 3D' : 'Active 3D Selection'}:{' '}
-            <span className="font-semibold text-[var(--ink)]">
-              {lang === 'vi'
-                ? getFurnitureById(selectedItem.catalogId).nameVi
-                : getFurnitureById(selectedItem.catalogId).nameEn}
-            </span>{' '}
-            ({selectedSize.widthM.toFixed(2)}×{selectedSize.depthM.toFixed(2)}m · X:{' '}
-            {selectedItem.xM.toFixed(2)}m · Y: {selectedItem.yM.toFixed(2)}m)
-          </p>
-        )}
       </div>
     </div>
   );

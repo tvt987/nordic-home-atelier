@@ -107,7 +107,6 @@
 
 .solar-ray-animated {
   stroke-dasharray: 6 6;
-  animation: solarRayFlow 2.6s linear infinite;
 }
 
 .studio-cv-auto {

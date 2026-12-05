@@ -58,6 +58,8 @@ public static class AtelierCatalog
 {
     public const int DefaultCorridorClearanceMm = 800;
     public const long VndPerUsd = 25_400;
+    public const long VndPerEur = 27_600;
+    public const long VndPerDkk = 3_700;
 
     public static IReadOnlyList<FurnitureCatalogItem> Furniture { get; } =
     [

@@ -79,5 +79,9 @@ public sealed record BoqCalculationResult(
     double TotalEmbodiedCarbonKgCo2e,
     int LeadTimeCriticalPathWeeks,
     double AverageSurfaceDurability,
-    BudgetAutoFitRecommendation? BudgetAutoFit
+    BudgetAutoFitRecommendation? BudgetAutoFit,
+    long GrandTotalEur = 0,
+    long GrandTotalDkk = 0,
+    long DepositEur = 0,
+    long DepositDkk = 0
 );
