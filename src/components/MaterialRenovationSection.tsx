@@ -108,7 +108,7 @@ export function MaterialRenovationSection({
                             strokeOpacity="0.45"
                           />
                         </svg>
-                        <span className="font-mono-tech absolute top-2 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium text-[#fffdf9] backdrop-blur-sm">
+                        <span className="font-mono-tech absolute top-2 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium text-[#fffdf9]">
                           {wood.multiplier.toFixed(2)}×
                         </span>
                         {selected && (
@@ -180,7 +180,7 @@ export function MaterialRenovationSection({
                           </defs>
                           <rect width="240" height="80" fill={`url(#weave-${fabric.id})`} />
                         </svg>
-                        <span className="font-mono-tech absolute top-2 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium text-[#fffdf9] backdrop-blur-sm">
+                        <span className="font-mono-tech absolute top-2 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium text-[#fffdf9]">
                           {fabric.multiplier.toFixed(2)}×
                         </span>
                         {selected && (
@@ -367,7 +367,7 @@ export function MaterialRenovationSection({
               className="relative aspect-[16/9] w-full cursor-ew-resize select-none overflow-hidden rounded-xl touch-none"
             >
               {/* Base Layer: AFTER Completed Architectural Interior */}
-              <img
+              <img loading="lazy"
                 src="./images/renovation-after.webp"
                 alt="Completed Nordic Atelier Japandi Apartment Renovation"
                 width={1600}
@@ -382,7 +382,7 @@ export function MaterialRenovationSection({
                 className="pointer-events-none absolute inset-0 overflow-hidden"
                 style={{ clipPath: `inset(0 ${100 - sliderPct}% 0 0)` }}
               >
-                <img
+                <img loading="lazy"
                   src="./images/renovation-before.webp"
                   alt="Raw Unfinished Concrete Apartment Shell Before Renovation"
                   width={1600}
@@ -394,10 +394,10 @@ export function MaterialRenovationSection({
               </div>
 
               {/* Architectural Labels */}
-              <span className="font-mono-tech pointer-events-none absolute top-3 left-3 rounded-full bg-[#11100e]/75 px-3 py-1 text-[10px] tracking-[0.14em] uppercase text-[#f6f3ee] backdrop-blur-md">
+              <span className="font-mono-tech pointer-events-none absolute top-3 left-3 rounded-full bg-[#11100e]/75 px-3 py-1 text-[10px] tracking-[0.14em] uppercase text-[#f6f3ee]">
                 {t.materials.beforeBadge}
               </span>
-              <span className="font-mono-tech pointer-events-none absolute top-3 right-3 rounded-full bg-[#4d6b53]/85 px-3 py-1 text-[10px] tracking-[0.14em] uppercase text-[#fffdf9] backdrop-blur-md">
+              <span className="font-mono-tech pointer-events-none absolute top-3 right-3 rounded-full bg-[#4d6b53]/85 px-3 py-1 text-[10px] tracking-[0.14em] uppercase text-[#fffdf9]">
                 {t.materials.afterBadge}
               </span>
 
@@ -406,7 +406,7 @@ export function MaterialRenovationSection({
                 className="pointer-events-none absolute inset-y-0 w-0.5 bg-[#fffdf9] shadow-[0_0_16px_rgba(0,0,0,0.45)]"
                 style={{ left: `${sliderPct}%` }}
               >
-                <div className="absolute top-1/2 left-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-[#fffdf9] bg-[#1c1917]/85 text-[#f6f3ee] shadow-lg backdrop-blur-sm">
+                <div className="absolute top-1/2 left-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-[#fffdf9] bg-[#1c1917]/85 text-[#f6f3ee] shadow-lg">
                   <CompareArrowsIcon className="h-5 w-5" />
                 </div>
               </div>

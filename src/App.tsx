@@ -703,7 +703,7 @@ export function App() {
           role="dialog"
           aria-label={lang === 'vi' ? 'Phím tắt Nordic Atelier' : 'Nordic Atelier Studio Shortcuts'}
           data-testid="studio-shortcut-legend"
-          className="no-print fixed bottom-4 right-4 z-50 w-[308px] max-w-[calc(100vw-2rem)] rounded-2xl border p-4 shadow-2xl backdrop-blur-md"
+          className="no-print fixed bottom-4 right-4 z-50 w-[308px] max-w-[calc(100vw-2rem)] rounded-2xl border p-4 shadow-2xl"
           style={{
             backgroundColor: 'var(--surface)',
             borderColor: 'var(--border-strong)',

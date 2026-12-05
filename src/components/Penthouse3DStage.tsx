@@ -1595,7 +1595,7 @@ export function Penthouse3DStage({
         {/* Ruler Mode Instruction Banner */}
         {rulerMode && (
           <div
-            className="pointer-events-none absolute top-14 left-1/2 z-10 -translate-x-1/2 rounded-full border border-[#d4a962]/70 px-4 py-1.5 font-mono-tech text-[11px] font-semibold text-[#fcebc8] backdrop-blur-md"
+            className="pointer-events-none absolute top-14 left-1/2 z-10 -translate-x-1/2 rounded-full border border-[#d4a962]/70 px-4 py-1.5 font-mono-tech text-[11px] font-semibold text-[#fcebc8]"
             style={{ backgroundColor: 'rgba(20, 16, 12, 0.9)' }}
           >
             {pendingRulerStart
@@ -1652,7 +1652,7 @@ export function Penthouse3DStage({
         {/* Live 3D Drag AABB Collision / Clearance Pill */}
         {dragFeedback && (
           <div
-            className="pointer-events-none absolute top-14 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-semibold shadow-xl backdrop-blur-md"
+            className="pointer-events-none absolute top-14 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-semibold shadow-xl"
             style={
               dragFeedback.status === 'collision'
                 ? { backgroundColor: 'rgba(165, 36, 26, 0.94)', borderColor: '#ff9c92', color: '#fff' }
