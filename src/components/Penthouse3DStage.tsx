@@ -914,6 +914,7 @@ export function Penthouse3DStage({
 
     const handleWheel = (e: WheelEvent) => {
       if (isWalkthroughCamera(cameraModeRef.current)) return;
+      if (!(e.ctrlKey || e.metaKey || e.altKey)) return;
       e.preventDefault();
       camRigRef.current.desiredOrbitRadius = THREE.MathUtils.clamp(
         camRigRef.current.desiredOrbitRadius + e.deltaY * 0.0065,

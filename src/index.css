@@ -57,13 +57,11 @@
 
 @layer base {
   html {
-    scroll-behavior: smooth;
     background-color: var(--bg);
     color: var(--ink);
     font-family: 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow-x: clip;
-    overscroll-behavior: contain;
   }
 
   body {
@@ -71,8 +69,11 @@
     background-color: var(--bg);
     color: var(--ink);
     overflow-x: clip;
-    overscroll-behavior: contain;
     transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .scroll-contain {
+    overscroll-behavior: contain;
   }
 
   button,
