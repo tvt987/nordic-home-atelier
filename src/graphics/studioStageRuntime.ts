@@ -439,6 +439,7 @@ export class StudioStageRuntime {
   private isDisposed = false;
   private resizeObserver: ResizeObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
+  private scrollingUntilMs = 0;
 
   public constructor(options: StudioStageRuntimeOptions) {
     this.container = options.container;
@@ -579,6 +580,10 @@ export class StudioStageRuntime {
     return metrics;
   }
 
+  private readonly handleScrollBurst = (): void => {
+    this.scrollingUntilMs = performance.now() + 240;
+  };
+
   private readonly handleVisibilityChange = (): void => {
     if (typeof document === 'undefined') return;
     this.isDocumentHidden = document.hidden;
@@ -598,6 +603,10 @@ export class StudioStageRuntime {
     if (typeof document !== 'undefined') {
       this.isDocumentHidden = document.hidden;
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('wheel', this.handleScrollBurst, { passive: true });
+      window.addEventListener('scroll', this.handleScrollBurst, { passive: true });
     }
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -651,6 +660,12 @@ export class StudioStageRuntime {
     if (this.isDisposed) return;
 
     if (this.isDocumentHidden || !this.isInViewport) {
+      return;
+    }
+
+    if (this.frameCounter >= 2 && nowMs < this.scrollingUntilMs) {
+      this.lastTimestampMs = nowMs;
+      this.scheduleNextFrame();
       return;
     }
 
@@ -742,6 +757,10 @@ export class StudioStageRuntime {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('wheel', this.handleScrollBurst);
+      window.removeEventListener('scroll', this.handleScrollBurst);
     }
     if (this.swFence) {
       const glCtx = this.renderer.getContext();
