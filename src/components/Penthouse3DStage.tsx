@@ -107,7 +107,7 @@ interface BuiltInstanceEntry {
   instanceId: string;
   catalogId: PlacedFurniture['catalogId'];
   group: THREE.Group;
-  floorLampLight?: THREE.PointLight;
+  floorLampBounceMat?: THREE.MeshBasicMaterial;
   floorLampShadeMat?: THREE.MeshStandardMaterial;
 }
 
@@ -491,6 +491,7 @@ export function Penthouse3DStage({
     );
     rig.orbitTheta = rig.desiredOrbitTheta = Math.atan2(initOff.x, initOff.z);
 
+    let cachedCanvasRect: DOMRect | null = null;
     let runtime: StudioStageRuntime;
     try {
       runtime = new StudioStageRuntime({
@@ -503,6 +504,7 @@ export function Penthouse3DStage({
         swiftshaderMaxDpr: 1.0,
         preserveDrawingBuffer: false,
         onResize: (w, h) => {
+          cachedCanvasRect = null;
           if (sceneCtxRef.current) {
             sceneCtxRef.current.viewportW = w;
             sceneCtxRef.current.viewportH = h;
@@ -562,7 +564,7 @@ export function Penthouse3DStage({
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    const fillLight = new THREE.DirectionalLight(0xf6ead8, 0.42);
+    const fillLight = new THREE.DirectionalLight(0xf6ead8, 0.48);
     fillLight.position.set(6.5, 4.8, 5.5);
     fillLight.castShadow = false;
     scene.add(fillLight);
@@ -592,16 +594,7 @@ export function Penthouse3DStage({
     islandRefs.group.userData = { draggableKind: 'kitchen-island', surfaceKind: 'kitchen-island' };
     scene.add(islandRefs.group);
 
-    // Zero-PointLight SwiftShader Hardening: physically remove PointLights from scene graph on SwiftShader
-    // so Three.js compiles NUM_POINT_LIGHTS=0 (3x faster fragment shader, zero screenshot timeouts!)
-    if (runtime.renderTier === 'balanced-swiftshader') {
-      shell.fireplaceLight.parent?.remove(shell.fireplaceLight);
-      shell.loungePendantLight.parent?.remove(shell.loungePendantLight);
-      shell.underCabinetLight.parent?.remove(shell.underCabinetLight);
-      shell.coveLight.parent?.remove(shell.coveLight);
-      islandRefs.pendantLight.parent?.remove(islandRefs.pendantLight);
-    }
-
+    // Zero-PointLight Nordic Bounce Architecture (NUM_POINT_LIGHTS=0 across ALL GPU & SW tiers!)
     const furnitureRoot = new THREE.Group();
     scene.add(furnitureRoot);
 
@@ -646,9 +639,20 @@ export function Penthouse3DStage({
       | { kind: 'look'; lastX: number; lastY: number; pointerId: number };
 
     let activeInteraction: PointerInteraction | null = null;
+    let lastHoverRaycastMs = 0;
+    let lastHoverKey = '';
+    let lastDragRaycastMs = 0;
+    let lastDragFeedbackKey = '';
+
+    const onScrollInvalidate = () => {
+      cachedCanvasRect = null;
+    };
 
     const getNdc = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect();
+      if (!cachedCanvasRect || cachedCanvasRect.width <= 0) {
+        cachedCanvasRect = canvas.getBoundingClientRect();
+      }
+      const rect = cachedCanvasRect;
       runtime.scratch.vec2A.set(
         ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
         -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
@@ -681,6 +685,7 @@ export function Penthouse3DStage({
     const handlePointerDown = (e: PointerEvent) => {
       const ctx = sceneCtxRef.current;
       if (!ctx) return;
+      cachedCanvasRect = canvas.getBoundingClientRect();
       getNdc(e.clientX, e.clientY);
       runtime.scratch.raycaster.setFromCamera(runtime.scratch.vec2A, ctx.camera);
 
@@ -797,7 +802,68 @@ export function Penthouse3DStage({
 
     const handlePointerMove = (e: PointerEvent) => {
       const ctx = sceneCtxRef.current;
-      if (!ctx || !activeInteraction) return;
+      if (!ctx) return;
+
+      // Throttled (>= 48ms) ref-deduped hover cursor feedback when idle (zero React setState!)
+      if (!activeInteraction) {
+        if (rulerModeRef.current || isWalkthroughCamera(cameraModeRef.current)) {
+          const nextCursor = rulerModeRef.current ? 'crosshair' : 'grab';
+          if (lastHoverKey !== nextCursor) {
+            lastHoverKey = nextCursor;
+            canvas.style.cursor = nextCursor;
+          }
+          return;
+        }
+        const nowMs = performance.now();
+        if (nowMs - lastHoverRaycastMs < 48) return;
+        lastHoverRaycastMs = nowMs;
+
+        getNdc(e.clientX, e.clientY);
+        runtime.scratch.raycaster.setFromCamera(runtime.scratch.vec2A, ctx.camera);
+        const hoverTargets: THREE.Object3D[] = [
+          ...Array.from(ctx.furnitureMap.values()).map((entry) => entry.group),
+          ctx.islandRefs.group,
+        ];
+        const hoverHits = runtime.scratch.raycaster.intersectObjects(hoverTargets, true);
+        const anc = hoverHits.length > 0 ? findDraggableAncestor(hoverHits[0]!.object) : null;
+        const nextHoverKey = anc ? (anc.kind === 'furniture' ? anc.instanceId : anc.kind) : '';
+        if (nextHoverKey !== lastHoverKey) {
+          lastHoverKey = nextHoverKey;
+          canvas.style.cursor = nextHoverKey ? 'grab' : 'default';
+        }
+        return;
+      }
+
+      // Orbit & Walkthrough Look skip raycasting 100% for zero-latency camera rotation
+      if (activeInteraction.kind === 'orbit' || activeInteraction.kind === 'look') {
+        const dx = e.clientX - activeInteraction.lastX;
+        const dy = e.clientY - activeInteraction.lastY;
+        activeInteraction.lastX = e.clientX;
+        activeInteraction.lastY = e.clientY;
+
+        if (activeInteraction.kind === 'orbit') {
+          if (Math.abs(dx) + Math.abs(dy) > 2) activeInteraction.moved = true;
+          camRigRef.current.desiredOrbitTheta -= dx * 0.0062;
+          camRigRef.current.desiredOrbitPhi = THREE.MathUtils.clamp(
+            camRigRef.current.desiredOrbitPhi - dy * 0.0052,
+            0.34,
+            1.46
+          );
+        } else {
+          camRigRef.current.desiredFpYawDeg -= dx * 0.22;
+          camRigRef.current.desiredFpPitchDeg = THREE.MathUtils.clamp(
+            camRigRef.current.desiredFpPitchDeg - dy * 0.16,
+            -32,
+            22
+          );
+        }
+        return;
+      }
+
+      // Throttle 3D floor-plane drag raycast + React state commits to >= 46ms
+      const nowDragMs = performance.now();
+      if (nowDragMs - lastDragRaycastMs < 46) return;
+      lastDragRaycastMs = nowDragMs;
 
       if (activeInteraction.kind === 'drag-furniture') {
         const dragInstanceId = activeInteraction.instanceId;
@@ -822,17 +888,23 @@ export function Penthouse3DStage({
 
         const def = getFurnitureById(current.catalogId);
         const name = langRef.current === 'vi' ? def.shortLabelVi : def.shortLabelEn;
-        setDragFeedback({
-          label: name,
-          status: resolved.isColliding ? 'collision' : resolved.isTightClearance ? 'tight' : 'clear',
-          detail: resolved.isColliding
-            ? langRef.current === 'vi'
-              ? 'VA CHẠM AABB — Cần dịch chuyển'
-              : 'AABB COLLISION — Reposition piece'
-            : resolved.isTightClearance
-              ? `${Math.round(resolved.minGapM * 100)} cm (< 60 cm walkway)`
-              : `X ${resolved.clampedItem.xM.toFixed(2)}m · Y ${resolved.clampedItem.yM.toFixed(2)}m`,
-        });
+        const nextStatus: 'clear' | 'tight' | 'collision' = resolved.isColliding
+          ? 'collision'
+          : resolved.isTightClearance
+            ? 'tight'
+            : 'clear';
+        const nextDetail = resolved.isColliding
+          ? langRef.current === 'vi'
+            ? 'VA CHẠM AABB — Cần dịch chuyển'
+            : 'AABB COLLISION — Reposition piece'
+          : resolved.isTightClearance
+            ? `${Math.round(resolved.minGapM * 100)} cm (< 60 cm walkway)`
+            : `X ${resolved.clampedItem.xM.toFixed(2)}m · Y ${resolved.clampedItem.yM.toFixed(2)}m`;
+        const nextFbKey = `${name}|${nextStatus}|${nextDetail}`;
+        if (nextFbKey !== lastDragFeedbackKey) {
+          lastDragFeedbackKey = nextFbKey;
+          setDragFeedback({ label: name, status: nextStatus, detail: nextDetail });
+        }
 
         if (
           Math.abs(resolved.clampedItem.xM - current.xM) > 0.001 ||
@@ -870,34 +942,14 @@ export function Penthouse3DStage({
         setIsland(nextIsland);
         ctx.runtime.invalidateShadows();
         const nextNkba = computePenthouseNkbaAnalysis(nextIsland, envelopeRef.current, itemsRef.current);
-        setDragFeedback({
-          label: langRef.current === 'vi' ? 'Đảo Bếp Đá Travertine' : 'Travertine Kitchen Island',
-          status: nextNkba.nkba.isPass ? 'clear' : 'collision',
-          detail: `NKBA ${nextNkba.nkba.perimeterM.toFixed(2)}m · ${nextNkba.nkba.verdict}`,
-        });
-        return;
-      }
-
-      const dx = e.clientX - activeInteraction.lastX;
-      const dy = e.clientY - activeInteraction.lastY;
-      activeInteraction.lastX = e.clientX;
-      activeInteraction.lastY = e.clientY;
-
-      if (activeInteraction.kind === 'orbit') {
-        if (Math.abs(dx) + Math.abs(dy) > 2) activeInteraction.moved = true;
-        camRigRef.current.desiredOrbitTheta -= dx * 0.0062;
-        camRigRef.current.desiredOrbitPhi = THREE.MathUtils.clamp(
-          camRigRef.current.desiredOrbitPhi - dy * 0.0052,
-          0.34,
-          1.46
-        );
-      } else if (activeInteraction.kind === 'look') {
-        camRigRef.current.desiredFpYawDeg -= dx * 0.22;
-        camRigRef.current.desiredFpPitchDeg = THREE.MathUtils.clamp(
-          camRigRef.current.desiredFpPitchDeg - dy * 0.16,
-          -32,
-          22
-        );
+        const nextLabel = langRef.current === 'vi' ? 'Đảo Bếp Đá Travertine' : 'Travertine Kitchen Island';
+        const nextStatus: 'clear' | 'collision' = nextNkba.nkba.isPass ? 'clear' : 'collision';
+        const nextDetail = `NKBA ${nextNkba.nkba.perimeterM.toFixed(2)}m · ${nextNkba.nkba.verdict}`;
+        const nextFbKey = `${nextLabel}|${nextStatus}|${nextDetail}`;
+        if (nextFbKey !== lastDragFeedbackKey) {
+          lastDragFeedbackKey = nextFbKey;
+          setDragFeedback({ label: nextLabel, status: nextStatus, detail: nextDetail });
+        }
       }
     };
 
@@ -907,6 +959,7 @@ export function Penthouse3DStage({
         canvas.releasePointerCapture(e.pointerId);
       }
       if (activeInteraction.kind === 'drag-furniture' || activeInteraction.kind === 'drag-island') {
+        lastDragFeedbackKey = '';
         setDragFeedback(null);
       }
       activeInteraction = null;
@@ -928,6 +981,7 @@ export function Penthouse3DStage({
     canvas.addEventListener('pointerup', handlePointerUp);
     canvas.addEventListener('pointercancel', handlePointerUp);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
+    window.addEventListener('scroll', onScrollInvalidate, { passive: true });
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isWalkthroughCamera(cameraModeRef.current)) return;
@@ -1054,19 +1108,19 @@ export function Penthouse3DStage({
       ctx.sunLight.intensity = s.sunIntensity * THREE.MathUtils.lerp(1.15, 0.14, nightFactor);
 
       ctx.hemiLight.color.set(nightFactor > 0.5 ? '#2c3957' : s.hemiSkyHex);
-      ctx.hemiLight.groundColor.set(nightFactor > 0.5 ? (isSw ? '#583318' : '#241b13') : s.hemiGroundHex);
-      ctx.hemiLight.intensity = THREE.MathUtils.lerp(s.hemiIntensity * 1.05, isSw ? 0.44 : 0.22, nightFactor);
+      ctx.hemiLight.groundColor.set(nightFactor > 0.45 ? '#543219' : s.hemiGroundHex);
+      ctx.hemiLight.intensity = THREE.MathUtils.lerp(s.hemiIntensity * 1.06, 0.42, nightFactor);
 
-      // Calibrated warm candlelight/hearth DirectionalLight key on SwiftShader (zero PointLight fragment cost!)
+      // Calibrated warm candlelight/hearth DirectionalLight key + zero-PointLight bounce rig
       const lampTint = scratch.colorA.set(kelvinToHex(kelvinRef.current));
-      if (isSw && nightFactor > 0.15) {
+      if (nightFactor > 0.12) {
         ctx.fillLight.color.copy(lampTint);
         ctx.fillLight.position.set(1.2, 3.0, 2.4);
-        ctx.fillLight.intensity = THREE.MathUtils.lerp(0.46, 1.75, nightFactor);
+        ctx.fillLight.intensity = THREE.MathUtils.lerp(0.48, 1.68, nightFactor);
       } else {
         ctx.fillLight.color.setHex(0xf6ead8);
         ctx.fillLight.position.set(6.5, 4.8, 5.5);
-        ctx.fillLight.intensity = THREE.MathUtils.lerp(0.46, 0.08, nightFactor);
+        ctx.fillLight.intensity = 0.48;
       }
 
       // Update AtmosphericSkyGLSL (#1) & WaterFresnelGLSL (#2)
@@ -1096,60 +1150,38 @@ export function Penthouse3DStage({
       ctx.shell.fireplaceEmberMat.uniforms.uTime!.value = elapsedSec;
       ctx.shell.fireplaceEmberMat.uniforms.uIntensity!.value = hearthLevel;
 
-      // Circadian Kelvin-tuned emissive luminaires (both tiers) + 6 physical PointLights on high-gpu
+      // Circadian Kelvin-tuned emissive luminaires + additive warm bounce glow pools (NUM_POINT_LIGHTS=0!)
       const hyggeBoost = 0.38 + Math.max(s.hyggeLampIntensity, nightFactor) * 2.95;
+      const bounceOpacity = 0.06 + Math.max(s.hyggeLampIntensity, nightFactor) * 0.38;
 
       ctx.islandRefs.pendantBulbMat.emissive.copy(lampTint);
       ctx.islandRefs.pendantBulbMat.emissiveIntensity = hyggeBoost;
+      ctx.islandRefs.pendantBounceMat.color.copy(lampTint);
+      ctx.islandRefs.pendantBounceMat.opacity = bounceOpacity;
+
       ctx.shell.loungePendantBulbMat.emissive.copy(lampTint);
       ctx.shell.loungePendantBulbMat.emissiveIntensity = hyggeBoost;
+      ctx.shell.loungeBounceMat.color.copy(lampTint);
+      ctx.shell.loungeBounceMat.opacity = bounceOpacity * 1.08;
+
       ctx.shell.underCabinetLedMat.emissive.copy(lampTint);
       ctx.shell.underCabinetLedMat.emissiveIntensity = hyggeBoost * 0.92;
+      ctx.shell.underCabinetBounceMat.color.copy(lampTint);
+      ctx.shell.underCabinetBounceMat.opacity = bounceOpacity * 0.95;
+
       ctx.shell.coveLedMat.emissive.copy(lampTint);
       ctx.shell.coveLedMat.emissiveIntensity = hyggeBoost * 0.88;
+      ctx.shell.coveBounceMat.color.copy(lampTint);
+      ctx.shell.coveBounceMat.opacity = bounceOpacity * 0.88;
 
-      if (!isSw) {
-        ctx.shell.fireplaceLight.intensity =
-          (1.05 + Math.max(s.hyggeLampIntensity, nightFactor) * 4.6) *
-          (0.94 + 0.06 * Math.sin(elapsedSec * 5.2));
-
-        ctx.islandRefs.pendantLight.color.copy(lampTint);
-        ctx.islandRefs.pendantLight.intensity = THREE.MathUtils.lerp(
-          Math.max(0.45, s.pendantPointIntensity * 1.05),
-          4.2,
-          nightFactor
-        );
-
-        ctx.shell.loungePendantLight.color.copy(lampTint);
-        ctx.shell.loungePendantLight.intensity = THREE.MathUtils.lerp(
-          Math.max(0.55, s.pendantPointIntensity * 1.15),
-          4.8,
-          nightFactor
-        );
-
-        ctx.shell.underCabinetLight.color.copy(lampTint);
-        ctx.shell.underCabinetLight.intensity = THREE.MathUtils.lerp(
-          Math.max(0.35, s.underCabinetIntensity),
-          2.6,
-          nightFactor
-        );
-
-        ctx.shell.coveLight.color.copy(lampTint);
-        ctx.shell.coveLight.intensity = THREE.MathUtils.lerp(
-          Math.max(0.35, s.hyggeLampIntensity * 2.2),
-          3.8,
-          nightFactor
-        );
-      }
+      ctx.shell.fireplaceBounceMat.opacity =
+        (0.12 + Math.max(s.hyggeLampIntensity, nightFactor) * 0.42) *
+        (0.94 + 0.06 * Math.sin(elapsedSec * 5.2));
 
       for (const entry of ctx.furnitureMap.values()) {
-        if (!isSw && entry.floorLampLight) {
-          entry.floorLampLight.color.copy(lampTint);
-          entry.floorLampLight.intensity = THREE.MathUtils.lerp(
-            Math.max(0.35, s.floorLampPointIntensity),
-            3.5,
-            nightFactor
-          );
+        if (entry.floorLampBounceMat) {
+          entry.floorLampBounceMat.color.copy(lampTint);
+          entry.floorLampBounceMat.opacity = bounceOpacity * 0.92;
         }
         if (entry.floorLampShadeMat) {
           entry.floorLampShadeMat.emissive.copy(lampTint);
@@ -1239,6 +1271,7 @@ export function Penthouse3DStage({
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', onScrollInvalidate);
       canvas.removeEventListener('pointerdown', handlePointerDown);
       canvas.removeEventListener('pointermove', handlePointerMove);
       canvas.removeEventListener('pointerup', handlePointerUp);
@@ -1248,6 +1281,8 @@ export function Penthouse3DStage({
       const ctx = sceneCtxRef.current;
       if (ctx) {
         ctx.sectionCtrl.unregisterCutawayMaterial(ctx.shell.cutawayWallMat);
+        ctx.islandRefs.pendantBounceMat.dispose();
+        ctx.islandRefs.pendantBulbMat.dispose();
         ctx.materials.dispose();
         ctx.runtime.dispose();
         sceneCtxRef.current = null;
@@ -1307,17 +1342,15 @@ export function Penthouse3DStage({
     ctx.shell.fjordWaterMat.dispose();
     ctx.shell.sunbeamMat.dispose();
     ctx.shell.fireplaceEmberMat.dispose();
+    ctx.shell.fireplaceBounceMat.dispose();
+    ctx.shell.loungeBounceMat.dispose();
     ctx.shell.loungePendantBulbMat.dispose();
+    ctx.shell.underCabinetBounceMat.dispose();
     ctx.shell.underCabinetLedMat.dispose();
+    ctx.shell.coveBounceMat.dispose();
     ctx.shell.coveLedMat.dispose();
 
     const nextShell = buildPenthouseShell(envelope, ctx.materials, activePkgTheme);
-    if (ctx.runtime.renderTier === 'balanced-swiftshader') {
-      nextShell.fireplaceLight.parent?.remove(nextShell.fireplaceLight);
-      nextShell.loungePendantLight.parent?.remove(nextShell.loungePendantLight);
-      nextShell.underCabinetLight.parent?.remove(nextShell.underCabinetLight);
-      nextShell.coveLight.parent?.remove(nextShell.coveLight);
-    }
     ctx.scene.add(nextShell.shellGroup);
     ctx.sectionCtrl.registerCutawayMaterial(nextShell.cutawayWallMat);
     ctx.shell = nextShell;
@@ -1357,6 +1390,7 @@ export function Penthouse3DStage({
       if (!currentIds.has(id)) {
         ctx.furnitureRoot.remove(entry.group);
         disposeObject3D(entry.group, true);
+        entry.floorLampBounceMat?.dispose();
         entry.floorLampShadeMat?.dispose();
         ctx.furnitureMap.delete(id);
       }
@@ -1368,19 +1402,17 @@ export function Penthouse3DStage({
         if (entry) {
           ctx.furnitureRoot.remove(entry.group);
           disposeObject3D(entry.group, true);
+          entry.floorLampBounceMat?.dispose();
           entry.floorLampShadeMat?.dispose();
         }
         const built = buildFurniture3D(item.catalogId, ctx.materials);
-        if (built.floorLampLight && ctx.runtime.renderTier === 'balanced-swiftshader') {
-          built.floorLampLight.parent?.remove(built.floorLampLight);
-        }
         built.group.userData = { draggableKind: 'furniture', instanceId: item.instanceId };
         ctx.furnitureRoot.add(built.group);
         entry = {
           instanceId: item.instanceId,
           catalogId: item.catalogId,
           group: built.group,
-          floorLampLight: built.floorLampLight,
+          floorLampBounceMat: built.floorLampBounceMat,
           floorLampShadeMat: built.floorLampShadeMat,
         };
         ctx.furnitureMap.set(item.instanceId, entry);

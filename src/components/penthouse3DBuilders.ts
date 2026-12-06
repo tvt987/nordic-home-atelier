@@ -181,12 +181,48 @@ export interface ProceduralTextureSet {
   boucleBump: THREE.CanvasTexture;
   rugDiffuse: THREE.CanvasTexture;
   artworkDiffuse: THREE.CanvasTexture;
+  bounceGlowTex: THREE.CanvasTexture;
   woodPbr: PbrTextureStack;
   travertinePbr: PbrTextureStack;
   brassPbr: PbrTextureStack;
   blackSteelPbr: PbrTextureStack;
   concretePbr: PbrTextureStack;
   dispose: () => void;
+}
+
+function createWarmBounceGlowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255, 250, 238, 1.0)');
+  grad.addColorStop(0.38, 'rgba(255, 214, 156, 0.52)');
+  grad.addColorStop(0.75, 'rgba(255, 184, 108, 0.14)');
+  grad.addColorStop(1.0, 'rgba(255, 184, 108, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createWarmBouncePoolMaterial(
+  tex: THREE.CanvasTexture,
+  hex = 0xffb860,
+  opacity = 0.22
+): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    map: tex,
+    color: new THREE.Color(hex),
+    transparent: true,
+    opacity,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
 }
 
 export function createHerringboneTextures(palette: PenthouseMaterialPalette): {
@@ -534,6 +570,7 @@ export function createPenthouseMaterials(
   const artworkDiffuse = createNordicGalleryArtworkTexture(
     pkgTheme?.accentPillowHex ?? '#6f8470'
   );
+  const bounceGlowTex = createWarmBounceGlowTexture();
 
   // Wave 11 Procedural PBR Foundry stacks (256px for crisp fast init on SwiftShader & GPU!)
   const woodPbr = createArchitecturalWoodPbr({
@@ -588,6 +625,7 @@ export function createPenthouseMaterials(
     boucleBump,
     rugDiffuse,
     artworkDiffuse,
+    bounceGlowTex,
     woodPbr,
     travertinePbr,
     brassPbr,
@@ -602,6 +640,7 @@ export function createPenthouseMaterials(
       boucleBump.dispose();
       rugDiffuse.dispose();
       artworkDiffuse.dispose();
+      bounceGlowTex.dispose();
       woodPbr.dispose();
       travertinePbr.dispose();
       brassPbr.dispose();
@@ -1262,7 +1301,7 @@ function buildCoastalNordicPineShoreline(
 
 export interface BuiltFurniture3D {
   group: THREE.Group;
-  floorLampLight?: THREE.PointLight;
+  floorLampBounceMat?: THREE.MeshBasicMaterial;
   floorLampShadeMat?: THREE.MeshStandardMaterial;
 }
 
@@ -1609,15 +1648,21 @@ export function buildFurniture3D(
       brassFinial.position.set(0.16, 1.61, 0);
       group.add(brassFinial);
 
-      const floorLampLight = new THREE.PointLight(0xffb55e, 0.7, 10.5, 1.35);
-      floorLampLight.position.set(0.16, 1.44, 0);
-      group.add(floorLampLight);
+      const floorLampBounceMat = createWarmBouncePoolMaterial(mats.textures.bounceGlowTex, 0xffb55e, 0.22);
+      const floorLampPool = new THREE.Mesh(new THREE.CircleGeometry(0.95, 24), floorLampBounceMat);
+      floorLampPool.rotation.x = -Math.PI / 2;
+      floorLampPool.position.set(0.16, 0.015, 0);
+      floorLampPool.renderOrder = 2;
+      floorLampPool.userData = { preserveSeparate: true };
+      group.add(floorLampPool);
 
       enableShadows(group, true, true);
       shade.castShadow = false;
       brassFinial.castShadow = false;
+      floorLampPool.castShadow = false;
+      floorLampPool.receiveShadow = false;
       mergeStaticMeshesByMaterial(group);
-      return { group, floorLampLight, floorLampShadeMat };
+      return { group, floorLampBounceMat, floorLampShadeMat };
     }
 
     case 'bookshelf-wall': {
@@ -1831,7 +1876,7 @@ export function buildFurniture3D(
 
 export interface KitchenIslandRefs {
   group: THREE.Group;
-  pendantLight: THREE.PointLight;
+  pendantBounceMat: THREE.MeshBasicMaterial;
   pendantBulbMat: THREE.MeshStandardMaterial;
 }
 
@@ -1937,11 +1982,17 @@ export function buildKitchenIslandGroup(
     group.add(diffuser);
   }
 
-  const pendantLight = new THREE.PointLight(0xffba66, 1.1, 12.0, 1.35);
-  pendantLight.position.set(0, 1.88, 0.05);
-  group.add(pendantLight);
+  const pendantBounceMat = createWarmBouncePoolMaterial(mats.textures.bounceGlowTex, 0xffba66, 0.24);
+  const islandGlowPool = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.42, d + 0.42), pendantBounceMat);
+  islandGlowPool.rotation.x = -Math.PI / 2;
+  islandGlowPool.position.set(0, h + 0.006, 0.02);
+  islandGlowPool.renderOrder = 2;
+  islandGlowPool.userData = { preserveSeparate: true };
+  group.add(islandGlowPool);
 
   enableShadows(group, true, true);
+  islandGlowPool.castShadow = false;
+  islandGlowPool.receiveShadow = false;
   // Keep small countertop accents & pendant cords/bulbs out of shadow pass
   board.castShadow = false;
   fruitBowl.castShadow = false;
@@ -1952,7 +2003,7 @@ export function buildKitchenIslandGroup(
     }
   });
   mergeStaticMeshesByMaterial(group);
-  return { group, pendantLight, pendantBulbMat };
+  return { group, pendantBounceMat, pendantBulbMat };
 }
 
 // ---------------------------------------------------------------------------
@@ -1969,12 +2020,12 @@ export interface PenthouseShellRefs {
   sunbeamGroup: THREE.Group;
   sunbeamMat: THREE.ShaderMaterial;
   fireplaceEmberMat: THREE.ShaderMaterial;
-  fireplaceLight: THREE.PointLight;
-  loungePendantLight: THREE.PointLight;
+  fireplaceBounceMat: THREE.MeshBasicMaterial;
+  loungeBounceMat: THREE.MeshBasicMaterial;
   loungePendantBulbMat: THREE.MeshStandardMaterial;
-  underCabinetLight: THREE.PointLight;
+  underCabinetBounceMat: THREE.MeshBasicMaterial;
   underCabinetLedMat: THREE.MeshStandardMaterial;
-  coveLight: THREE.PointLight;
+  coveBounceMat: THREE.MeshBasicMaterial;
   coveLedMat: THREE.MeshStandardMaterial;
   diningStagingGroup: THREE.Group;
   pickableSurfaces: THREE.Object3D[];
@@ -2059,9 +2110,12 @@ export function buildPenthouseShell(
   coveStrip.position.set(slatCenterX, H - 0.09, -halfD + 0.06);
   shellGroup.add(coveStrip);
 
-  const coveLight = new THREE.PointLight(0xffb45c, 0.65, 9.5, 1.38);
-  coveLight.position.set(slatCenterX, H - 0.42, -halfD + 0.95);
-  shellGroup.add(coveLight);
+  const coveBounceMat = createWarmBouncePoolMaterial(mats.textures.bounceGlowTex, 0xffb45c, 0.22);
+  const coveWash = new THREE.Mesh(new THREE.PlaneGeometry(slatSpan, 1.35), coveBounceMat);
+  coveWash.position.set(slatCenterX, H - 0.72, -halfD + 0.058);
+  coveWash.renderOrder = 2;
+  coveWash.userData = { preserveSeparate: true };
+  shellGroup.add(coveWash);
 
   // 2B. SCULPTED HONED TRAVERTINE FIREPLACE HEARTH + ANIMATED GLSL EMBER GLOW!
   const fpX = room2DToWorld3D(4.65, 0, envelope).x;
@@ -2101,9 +2155,13 @@ export function buildPenthouseShell(
   emberPlane.position.set(0, 0.53, 0.258);
   hearthGroup.add(emberPlane);
 
-  const fireplaceLight = new THREE.PointLight(0xff8e3c, 1.4, 7.5, 1.5);
-  fireplaceLight.position.set(0, 0.62, 0.65);
-  hearthGroup.add(fireplaceLight);
+  const fireplaceBounceMat = createWarmBouncePoolMaterial(mats.textures.bounceGlowTex, 0xff8e3c, 0.3);
+  const hearthGlowPool = new THREE.Mesh(new THREE.CircleGeometry(1.45, 28), fireplaceBounceMat);
+  hearthGlowPool.rotation.x = -Math.PI / 2;
+  hearthGlowPool.position.set(0, 0.016, 0.68);
+  hearthGlowPool.renderOrder = 2;
+  hearthGlowPool.userData = { preserveSeparate: true };
+  hearthGroup.add(hearthGlowPool);
 
   // Framed Nordic abstract artwork mounted gracefully above the travertine fireplace mantel
   const artFrame = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.2, 0.045), mats.wood);
@@ -2115,6 +2173,8 @@ export function buildPenthouseShell(
 
   enableShadows(hearthGroup, true, true);
   emberPlane.castShadow = false;
+  hearthGlowPool.castShadow = false;
+  hearthGlowPool.receiveShadow = false;
   artFrame.castShadow = false;
   artCanvas.castShadow = false;
   hearthGroup.traverse((child) => {
@@ -2206,9 +2266,13 @@ export function buildPenthouseShell(
   ledStrip.position.set(counterCenterX, 1.575, -halfD + 0.32);
   kitchenMillworkGroup.add(ledStrip);
 
-  const underCabinetLight = new THREE.PointLight(0xffb357, 0.5, 5.5, 1.7);
-  underCabinetLight.position.set(counterCenterX, 1.48, -halfD + 0.46);
-  kitchenMillworkGroup.add(underCabinetLight);
+  const underCabinetBounceMat = createWarmBouncePoolMaterial(mats.textures.bounceGlowTex, 0xffb357, 0.24);
+  const counterWash = new THREE.Mesh(new THREE.PlaneGeometry(counterSpan - 0.08, 0.58), underCabinetBounceMat);
+  counterWash.rotation.x = -Math.PI / 2;
+  counterWash.position.set(counterCenterX, 0.908, -halfD + 0.325);
+  counterWash.renderOrder = 2;
+  counterWash.userData = { preserveSeparate: true };
+  kitchenMillworkGroup.add(counterWash);
 
   const kitchenValance = new THREE.Mesh(new THREE.BoxGeometry(kitSpan, H - 2.55, 0.64), mats.limewash);
   kitchenValance.position.set((kitStart + kitEnd) / 2, 2.55 + (H - 2.55) / 2, -halfD + 0.32);
@@ -2445,10 +2509,13 @@ export function buildPenthouseShell(
   tagSurface(loungeBulb, 'pendant');
   vaultedCeilingGroup.add(loungeBulb);
 
-  const loungePendantLight = new THREE.PointLight(0xffbc6b, 1.35, 12.5, 1.35);
-  loungePendantLight.position.set(lpX, H - 1.15, lpZ);
-  // Keep PointLight attached to shellGroup (not vaultedCeilingGroup) so Cutaway never changes NUM_POINT_LIGHTS / triggers GLSL recompile!
-  shellGroup.add(loungePendantLight);
+  const loungeBounceMat = createWarmBouncePoolMaterial(mats.textures.bounceGlowTex, 0xffbc6b, 0.26);
+  const loungeGlowPool = new THREE.Mesh(new THREE.CircleGeometry(1.85, 28), loungeBounceMat);
+  loungeGlowPool.rotation.x = -Math.PI / 2;
+  loungeGlowPool.position.set(lpX, 0.02, lpZ);
+  loungeGlowPool.renderOrder = 2;
+  loungeGlowPool.userData = { preserveSeparate: true };
+  shellGroup.add(loungeGlowPool);
 
   mergeStaticMeshesByMaterial(vaultedCeilingGroup);
   vaultedCeilingGroup.traverse((child) => {
@@ -2491,12 +2558,12 @@ export function buildPenthouseShell(
     sunbeamGroup,
     sunbeamMat,
     fireplaceEmberMat,
-    fireplaceLight,
-    loungePendantLight,
+    fireplaceBounceMat,
+    loungeBounceMat,
     loungePendantBulbMat,
-    underCabinetLight,
+    underCabinetBounceMat,
     underCabinetLedMat,
-    coveLight,
+    coveBounceMat,
     coveLedMat,
     diningStagingGroup,
     pickableSurfaces,

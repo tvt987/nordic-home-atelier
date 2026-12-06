@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, startTransition, Suspense, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { detectApiRuntimeMode } from './engines/apiClient';
 import type { FurnitureId } from './engines/catalog';
 import type { GlazingType, LatitudePreset } from './engines/daylightErgonomicsEngine';
@@ -65,13 +65,13 @@ const BelowFoldStudios = lazy(() =>
 function SectionSuspenseFallback({ label }: { label: string }) {
   return (
     <div
-      className="no-print border-b py-12"
+      className="no-print min-h-[560px] border-b py-12"
       style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-subtle)' }}
       aria-busy="true"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div
-          className="flex h-36 items-center justify-center rounded-2xl border"
+          className="flex min-h-[460px] items-center justify-center rounded-2xl border"
           style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
         >
           <span className="font-mono-tech text-[11px] uppercase tracking-[0.2em] text-[var(--ink-faint)]">
@@ -184,6 +184,9 @@ export function App() {
   const [cameraMode, setCameraMode] = useState<CameraPresetId>('living-lounge');
   const [cutawayHeightM, setCutawayHeightM] = useState<number>(1.35);
   const [kelvin, setKelvin] = useState<number>(DEFAULT_KELVIN);
+  const deferredSolarHour = useDeferredValue(solarHour);
+  const deferredKelvin = useDeferredValue(kelvin);
+  const deferredItems = useDeferredValue(items);
   const [glazingType, setGlazingType] = useState<GlazingType>('triple-nordic-argon');
   const [latitudePreset, setLatitudePreset] = useState<LatitudePreset>('copenhagen');
 
@@ -254,12 +257,19 @@ export function App() {
     }
   }, [savedDesigns]);
 
+  // Pause background WebGL stage cleanly while modal overlays are open
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('tvt:pause-bg-webgl', { detail: { paused: shortcutsOpen } })
+    );
+  }, [shortcutsOpen]);
+
   // Keep BOM cart automatically synchronized when room items, wood, or fabric mutate live in 3D!
   useEffect(() => {
-    setBomCart(buildBomFromPlacedRoom(items, woodId, fabricId));
-  }, [items, woodId, fabricId]);
+    setBomCart(buildBomFromPlacedRoom(deferredItems, woodId, fabricId));
+  }, [deferredItems, woodId, fabricId]);
 
-  const metrics = useMemo(() => analyzeRoomLayout(room, items), [room, items]);
+  const metrics = useMemo(() => analyzeRoomLayout(room, deferredItems), [room, deferredItems]);
   const bomSummary = useMemo(() => calculateBomSummary(bomCart), [bomCart]);
   const surfaceEval = useMemo(
     () => evaluateMaterialSpecification(surfaceSelection, metrics.areaM2),
@@ -277,14 +287,14 @@ export function App() {
   const circadian = useMemo(
     () =>
       evaluateCircadianEnergy({
-        solarHour,
-        kelvin,
+        solarHour: deferredSolarHour,
+        kelvin: deferredKelvin,
         roomAreaM2: metrics.areaM2,
         glazingType,
         windowToWallRatioPct: 58,
         latitudePreset,
       }),
-    [solarHour, kelvin, metrics.areaM2, glazingType, latitudePreset]
+    [deferredSolarHour, deferredKelvin, metrics.areaM2, glazingType, latitudePreset]
   );
 
   const activeProjectTitle = useMemo(() => {
@@ -449,8 +459,10 @@ export function App() {
   };
 
   const handleSelectWorkbenchTab = (tab: WorkbenchDrawerTab) => {
-    setActiveTab(tab);
-    setRailCollapsed(false);
+    startTransition(() => {
+      setActiveTab(tab);
+      setRailCollapsed(false);
+    });
   };
 
   useEffect(() => {

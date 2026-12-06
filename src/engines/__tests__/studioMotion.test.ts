@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { detectRenderTier } from '../../graphics/studioStageRuntime';
 import {
   MAX_FRAME_DT_SEC,
   SECTION_ANCHORS,
@@ -62,5 +65,50 @@ describe('Wave 9 Studio Motion & rAF Lifecycle (nordic-home-atelier)', () => {
     const input = { tagName: 'INPUT', isContentEditable: false } as unknown as EventTarget;
     expect(isEditableKeyboardTarget(input)).toBe(true);
     expect(resolveNordicShortcut({ key: 'l', target: input }, false)).toBeNull();
+  });
+
+  it('enforces Round 16 zero-PointLight shaders, v2 laptop DPR caps, and >=45ms raycast throttling', () => {
+    const mockGl = (rendererName: string) =>
+      ({
+        VERTEX_SHADER: 0x8b31,
+        HIGH_FLOAT: 0x8df2,
+        RENDERER: 0x1f01,
+        VENDOR: 0x1f00,
+        getShaderPrecisionFormat: () => ({ precision: 23 }),
+        getExtension: (ext: string) =>
+          ext === 'WEBGL_debug_renderer_info'
+            ? { UNMASKED_RENDERER_WEBGL: 0x9246, UNMASKED_VENDOR_WEBGL: 0x9245 }
+            : null,
+        getParameter: (param: number) => (param === 0x9246 ? rendererName : 'WebGL 2.0'),
+      }) as unknown as WebGL2RenderingContext;
+
+    const igpu = detectRenderTier(mockGl('ANGLE (Intel, Intel(R) Iris(R) Xe Graphics, Direct3D11)'));
+    expect(igpu.tier).toBe('high-gpu');
+    expect(igpu.maxDpr).toBeLessThanOrEqual(1.25);
+    expect(igpu.shadowMapSize).toBe(1024);
+    expect(igpu.shadowAutoUpdate).toBe(false);
+    expect(igpu.enableBloom).toBe(false);
+
+    const dgpu = detectRenderTier(mockGl('ANGLE (NVIDIA, NVIDIA GeForce RTX 4070, Direct3D11)'));
+    expect(dgpu.tier).toBe('high-gpu');
+    expect(dgpu.maxDpr).toBeLessThanOrEqual(1.5);
+    expect(dgpu.shadowAutoUpdate).toBe(false);
+
+    const sw = detectRenderTier(mockGl('Google SwiftShader'));
+    expect(sw.tier).toBe('balanced-swiftshader');
+    expect(sw.maxDpr).toBeLessThanOrEqual(1.0);
+
+    const buildersSrc = readFileSync(
+      resolve(__dirname, '../../components/penthouse3DBuilders.ts'),
+      'utf8'
+    );
+    const stageSrc = readFileSync(
+      resolve(__dirname, '../../components/Penthouse3DStage.tsx'),
+      'utf8'
+    );
+    expect(buildersSrc).not.toContain('new THREE.PointLight');
+    expect(stageSrc).not.toContain('new THREE.PointLight');
+    expect(stageSrc).toContain('lastHoverRaycastMs < 48');
+    expect(stageSrc).toContain('lastDragRaycastMs < 46');
   });
 });
