@@ -27,6 +27,27 @@ interface NavbarProps {
   onPrintProposal: () => void;
   onToggleShortcutsHelp?: () => void;
   shortcutsOpen?: boolean;
+  onOpenDocs?: () => void;
+  docsOpen?: boolean;
+}
+
+function DocsButtonIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+      <path d="M8 7h8" />
+      <path d="M8 11h6" />
+    </svg>
+  );
 }
 
 export function Navbar({
@@ -44,6 +65,8 @@ export function Navbar({
   onPrintProposal,
   onToggleShortcutsHelp,
   shortcutsOpen,
+  onOpenDocs,
+  docsOpen,
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -71,14 +94,14 @@ export function Navbar({
         borderColor: 'var(--border)',
       }}
     >
-      <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-2 px-3 sm:px-4">
+      <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-1.5 px-2.5 sm:gap-2 sm:px-4">
         {/* Brand Identity + Live/Twin Badge */}
         <div className="flex items-center gap-2 shrink-0">
-          <a href="#loft-stage" className="flex items-center gap-2 shrink-0">
+          <a href="#loft-stage" className="flex items-center gap-1.5 shrink-0 sm:gap-2">
             <BrandMarkIcon className="h-5 w-5 text-[var(--walnut)] sm:h-6 sm:w-6" />
             <div className="leading-none">
               <div className="flex items-center gap-1.5">
-                <span className="font-display block text-sm font-semibold tracking-[0.11em] uppercase sm:text-base sm:tracking-[0.13em]">
+                <span className="font-display block text-[13px] font-semibold tracking-[0.08em] uppercase sm:text-base sm:tracking-[0.13em]">
                   Nordic Atelier
                 </span>
                 <span
@@ -184,7 +207,7 @@ export function Navbar({
           <button
             type="button"
             onClick={cycleCurrency}
-            className="font-mono-tech h-7 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold uppercase md:hidden cursor-pointer"
+            className="font-mono-tech h-7 whitespace-nowrap rounded-full border px-1.5 text-[10px] font-semibold uppercase md:hidden cursor-pointer"
             aria-label="Switch Currency"
           >
             {currency}
@@ -194,7 +217,7 @@ export function Navbar({
             type="button"
             data-testid="toggle-lang-btn"
             onClick={onToggleLang}
-            className="font-mono-tech h-7 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold tracking-wider uppercase transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)] cursor-pointer"
+            className="font-mono-tech h-7 whitespace-nowrap rounded-full border px-1.5 text-[10px] font-semibold tracking-wider uppercase transition-colors hover:border-[var(--walnut)] hover:text-[var(--walnut)] cursor-pointer sm:px-2"
             aria-label="Toggle Language"
           >
             {lang === 'en' ? 'EN/VI' : 'VI/EN'}
@@ -209,6 +232,34 @@ export function Navbar({
           >
             {theme === 'light' ? <MoonIcon className="h-3.5 w-3.5" /> : <SunIcon className="h-3.5 w-3.5" />}
           </button>
+
+          {onOpenDocs && (
+            <button
+              type="button"
+              data-testid="project-docs-launcher"
+              onClick={onOpenDocs}
+              aria-expanded={docsOpen}
+              title={lang === 'vi' ? 'Mở Tài Liệu & Kiến Trúc Dự Án' : 'Open Project Docs & Architecture'}
+              className="font-mono-tech inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold tracking-[0.06em] uppercase transition-colors hover:border-[var(--walnut)] cursor-pointer sm:px-2.5"
+              style={
+                docsOpen
+                  ? {
+                      backgroundColor: 'var(--btn-primary-bg)',
+                      color: 'var(--btn-primary-ink)',
+                      borderColor: 'var(--btn-primary-bg)',
+                    }
+                  : {
+                      backgroundColor: 'var(--walnut-soft)',
+                      borderColor: 'var(--walnut)',
+                      color: 'var(--walnut-deep)',
+                    }
+              }
+            >
+              <DocsButtonIcon className="h-3 w-3 shrink-0" />
+              <span className="xl:hidden">{lang === 'vi' ? 'Tài Liệu' : 'Docs'}</span>
+              <span className="hidden xl:inline">{lang === 'vi' ? 'Tài Liệu' : 'Docs & Tech'}</span>
+            </button>
+          )}
 
           <button
             type="button"

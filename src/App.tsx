@@ -61,6 +61,9 @@ const LoftInspectorRail = lazy(() =>
 const BelowFoldStudios = lazy(() =>
   import('./components/BelowFoldStudios').then((m) => ({ default: m.BelowFoldStudios }))
 );
+const ProjectDocsDrawer = lazy(() =>
+  import('./components/ProjectDocsDrawer').then((m) => ({ default: m.ProjectDocsDrawer }))
+);
 
 function SectionSuspenseFallback({ label }: { label: string }) {
   return (
@@ -219,6 +222,7 @@ export function App() {
   const [stagePaused, setStagePaused] = useState<boolean>(false);
   const [cameraResetSignal, setCameraResetSignal] = useState<number>(0);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [docsOpen, setDocsOpen] = useState<boolean>(false);
   const [proposalCode] = useState<string>('NA-2026-09');
   const [reservationId, setReservationId] = useState<string | null>(null);
   const [clientInfo, setClientInfo] = useState<ClientProposalInfo>({
@@ -260,9 +264,9 @@ export function App() {
   // Pause background WebGL stage cleanly while modal overlays are open
   useEffect(() => {
     window.dispatchEvent(
-      new CustomEvent('tvt:pause-bg-webgl', { detail: { paused: shortcutsOpen } })
+      new CustomEvent('tvt:pause-bg-webgl', { detail: { paused: shortcutsOpen || docsOpen } })
     );
-  }, [shortcutsOpen]);
+  }, [shortcutsOpen, docsOpen]);
 
   // Keep BOM cart automatically synchronized when room items, wood, or fabric mutate live in 3D!
   useEffect(() => {
@@ -498,6 +502,7 @@ export function App() {
           break;
         case 'close_overlays':
           setShortcutsOpen(false);
+          setDocsOpen(false);
           setRulerMode(false);
           break;
       }
@@ -521,8 +526,16 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={handleSelectWorkbenchTab}
         onPrintProposal={handlePrintProposal}
-        onToggleShortcutsHelp={() => setShortcutsOpen((v) => !v)}
+        onToggleShortcutsHelp={() => {
+          setDocsOpen(false);
+          setShortcutsOpen((v) => !v);
+        }}
         shortcutsOpen={shortcutsOpen}
+        onOpenDocs={() => {
+          setShortcutsOpen(false);
+          setDocsOpen((v) => !v);
+        }}
+        docsOpen={docsOpen}
       />
 
       <main>
@@ -709,6 +722,16 @@ export function App() {
       </main>
 
       <Footer t={t} />
+
+      <Suspense fallback={null}>
+        {docsOpen && (
+          <ProjectDocsDrawer
+            lang={lang}
+            open={docsOpen}
+            onClose={() => setDocsOpen(false)}
+          />
+        )}
+      </Suspense>
 
       {shortcutsOpen && (
         <aside
