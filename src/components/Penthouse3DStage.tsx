@@ -64,6 +64,24 @@ import {
   TriangleRulerIcon,
 } from './Icons';
 import {
+  createPenthouseDirectorState,
+  DEFAULT_PENTHOUSE_PHASE_ID,
+  evaluateLivingPenthousePose,
+  getPenthousePhase,
+  PENTHOUSE_PHASES,
+  selectPenthousePhase,
+  stepPenthouseDirector,
+  togglePenthouseAutoCycle,
+  type LivingActorAnchors,
+  type PenthouseDirectorState,
+  type PenthousePhaseId,
+} from '../engines/penthouseActivityDirector';
+import {
+  buildLivingPenthouseActors,
+  updateLivingPenthouseActors,
+  type LivingPenthouseActorsRefs,
+} from './livingPenthouseActors';
+import {
   buildFurniture3D,
   buildKitchenIslandGroup,
   buildPenthouseShell,
@@ -322,6 +340,8 @@ export function Penthouse3DStage({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
   const [showNkbaLasers, setShowNkbaLasers] = useState<boolean>(false);
+  const [directorPhaseId, setDirectorPhaseId] = useState<PenthousePhaseId>(DEFAULT_PENTHOUSE_PHASE_ID);
+  const [directorAutoCycle, setDirectorAutoCycle] = useState<boolean>(false);
   const [pendingRulerStart, setPendingRulerStart] = useState<RulerPoint2D | null>(null);
   const [projectedRulers, setProjectedRulers] = useState<ProjectedMeasurement[]>([]);
   const [dragFeedback, setDragFeedback] = useState<{
@@ -336,6 +356,48 @@ export function Penthouse3DStage({
     () => (activePackageId === 'custom' ? undefined : getNordicPackage(activePackageId).theme3D),
     [activePackageId]
   );
+
+  // Pre-compute sofa & coffee table world anchors cleanly outside rAF
+  const livingAnchors = useMemo<LivingActorAnchors>(() => {
+    const sofaItem = items.find((it) => it.catalogId === 'l-shaped-linen-sofa');
+    const coffeeItem = items.find((it) => it.catalogId === 'marble-coffee-table');
+    let sofaCenterX: number | undefined;
+    let sofaCenterZ: number | undefined;
+    let sofaYawRad: number | undefined;
+    if (sofaItem) {
+      const box = getItemBoundingBox(sofaItem);
+      const w = room2DToWorld3D(box.cx, box.cy, envelope);
+      sofaCenterX = w.x;
+      sofaCenterZ = w.z;
+      sofaYawRad = (-sofaItem.rotation * Math.PI) / 180;
+    }
+    let coffeeTableX: number | undefined;
+    let coffeeTableZ: number | undefined;
+    let coffeeTableYawRad: number | undefined;
+    if (coffeeItem) {
+      const box = getItemBoundingBox(coffeeItem);
+      const w = room2DToWorld3D(box.cx, box.cy, envelope);
+      coffeeTableX = w.x;
+      coffeeTableZ = w.z;
+      coffeeTableYawRad = (-coffeeItem.rotation * Math.PI) / 180;
+    }
+    return {
+      sofaCenterX,
+      sofaCenterZ,
+      sofaYawRad,
+      coffeeTableX,
+      coffeeTableZ,
+      coffeeTableYawRad,
+    };
+  }, [items, envelope]);
+
+  const directorRef = useRef<PenthouseDirectorState>(
+    createPenthouseDirectorState(DEFAULT_PENTHOUSE_PHASE_ID, false)
+  );
+  const livingAnchorsRef = useRef<LivingActorAnchors>(livingAnchors);
+  livingAnchorsRef.current = livingAnchors;
+  const onChangeSolarHourRef = useRef(onChangeSolarHour);
+  onChangeSolarHourRef.current = onChangeSolarHour;
 
   const [island, setIsland] = useState<KitchenIslandState>(() => getDefaultKitchenIsland(envelope));
 
@@ -410,6 +472,7 @@ export function Penthouse3DStage({
     furnitureMap: Map<string, BuiltInstanceEntry>;
     nkbaLasers: NkbaLaserRefs;
     halo: ReturnType<typeof buildFootprintHalo>;
+    livingActors: LivingPenthouseActorsRefs;
     viewportW: number;
     viewportH: number;
   } | null>(null);
@@ -604,6 +667,14 @@ export function Penthouse3DStage({
     const halo = buildFootprintHalo();
     scene.add(halo.group);
 
+    const livingActors = buildLivingPenthouseActors(envelopeRef.current, materials);
+    scene.add(livingActors.rootGroup);
+    updateLivingPenthouseActors(
+      livingActors,
+      evaluateLivingPenthousePose(directorRef.current, envelopeRef.current, livingAnchorsRef.current),
+      0
+    );
+
     sceneCtxRef.current = {
       runtime,
       scene,
@@ -622,6 +693,7 @@ export function Penthouse3DStage({
       furnitureMap: new Map(),
       nkbaLasers,
       halo,
+      livingActors,
       viewportW: initW,
       viewportH: initH,
     };
@@ -1261,6 +1333,24 @@ export function Penthouse3DStage({
         ctx.halo.group.visible = false;
       }
 
+      // 4B. Wave 18 Living World Activity Director (Architect, Residents, Smart Blinds & Bot)
+      const stepRes = stepPenthouseDirector(
+        directorRef.current,
+        pausedRef.current ? 0 : Math.min(0.05, dt)
+      );
+      directorRef.current = stepRes.state;
+      if (stepRes.phaseChanged && stepRes.newPhaseId) {
+        const nextSpec = getPenthousePhase(stepRes.newPhaseId);
+        setDirectorPhaseId(stepRes.newPhaseId);
+        onChangeSolarHourRef.current(nextSpec.targetSolarHour);
+      }
+      const livingPose = evaluateLivingPenthousePose(
+        directorRef.current,
+        envNow,
+        livingAnchorsRef.current
+      );
+      updateLivingPenthouseActors(ctx.livingActors, livingPose, elapsedSec);
+
       // 5. Project 3D Measurement Ruler labels cleanly at low frequency
       hudSyncCounter += 1;
       if (hudSyncCounter % 6 === 0 && ctx.rulerTool.getPins().length > 0) {
@@ -1281,6 +1371,7 @@ export function Penthouse3DStage({
       const ctx = sceneCtxRef.current;
       if (ctx) {
         ctx.sectionCtrl.unregisterCutawayMaterial(ctx.shell.cutawayWallMat);
+        ctx.livingActors.dispose();
         ctx.islandRefs.pendantBounceMat.dispose();
         ctx.islandRefs.pendantBulbMat.dispose();
         ctx.materials.dispose();
@@ -1373,6 +1464,17 @@ export function Penthouse3DStage({
 
     const hasUserDining = itemsRef.current.some((it) => it.catalogId === 'solid-oak-dining-table');
     nextShell.diningStagingGroup.visible = !hasUserDining;
+
+    ctx.scene.remove(ctx.livingActors.rootGroup);
+    ctx.livingActors.dispose();
+    const nextLivingActors = buildLivingPenthouseActors(envelope, ctx.materials);
+    ctx.scene.add(nextLivingActors.rootGroup);
+    updateLivingPenthouseActors(
+      nextLivingActors,
+      evaluateLivingPenthousePose(directorRef.current, envelope, livingAnchorsRef.current),
+      directorRef.current.totalElapsedSec
+    );
+    ctx.livingActors = nextLivingActors;
 
     ctx.runtime.invalidateShadows();
     ctx.runtime.publishTelemetrySnapshot();
@@ -1485,6 +1587,34 @@ export function Penthouse3DStage({
       onChangeSolarHour(16.5);
     }
   };
+
+  const handleSelectLivingPhase = (phaseId: PenthousePhaseId) => {
+    const nextDirector = selectPenthousePhase(directorRef.current, phaseId, false);
+    directorRef.current = nextDirector;
+    setDirectorPhaseId(phaseId);
+    const spec = getPenthousePhase(phaseId);
+    onChangeSolarHour(spec.targetSolarHour);
+    const ctx = sceneCtxRef.current;
+    if (ctx) {
+      updateLivingPenthouseActors(
+        ctx.livingActors,
+        evaluateLivingPenthousePose(nextDirector, envelopeRef.current, livingAnchorsRef.current),
+        nextDirector.totalElapsedSec
+      );
+      ctx.runtime.invalidateShadows();
+    }
+  };
+
+  const handleToggleAutoCycle = () => {
+    const nextDirector = togglePenthouseAutoCycle(directorRef.current);
+    directorRef.current = nextDirector;
+    setDirectorAutoCycle(nextDirector.autoCycle);
+  };
+
+  const activeLivingPhaseSpec = useMemo(
+    () => getPenthousePhase(directorPhaseId),
+    [directorPhaseId]
+  );
 
   const selectedSurfaceMeta = selectedSurface ? getArchitecturalSurface(selectedSurface) : null;
 
@@ -1703,12 +1833,99 @@ export function Penthouse3DStage({
           </div>
         )}
 
-        {/* Bottom Floating Lighting / Camera / Cutaway Dock (All-Lighting High Contrast) */}
+        {/* Bottom Floating Living Scene + Camera / Lighting Dock (All-Lighting High Contrast) */}
         <div
-          className="absolute inset-x-2 bottom-2 z-10 flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-white/15 px-2.5 py-1.5 shadow-lg sm:inset-x-3 sm:bottom-3 sm:gap-2 sm:px-3 sm:py-2"
+          className="absolute inset-x-2 bottom-2 z-10 flex flex-col gap-1.5 rounded-2xl border border-white/15 px-2.5 py-1.5 shadow-lg sm:inset-x-3 sm:bottom-3 sm:px-3 sm:py-2"
           style={{ backgroundColor: 'rgba(16, 14, 12, 0.91)' }}
           data-testid="loft-bottom-dock"
         >
+          {/* Row 1: Penthouse Living Scene Director (4 Interactive Choreography Phases + Auto-Cycle) */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/10 pb-1.5"
+            data-testid="penthouse-living-scene-bar"
+          >
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Penthouse Living Scene Phases">
+              <span className="font-mono-tech mr-0.5 hidden items-center gap-1.5 text-[9px] font-semibold tracking-[0.12em] uppercase text-[#c9beae] md:inline-flex">
+                <span
+                  className="inline-block h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: activeLivingPhaseSpec.accentHex }}
+                />
+                <span>{lang === 'vi' ? 'Nhịp Sống' : 'Living Scene'}</span>
+              </span>
+
+              {PENTHOUSE_PHASES.map((phase) => {
+                const isActive = directorPhaseId === phase.id;
+                return (
+                  <button
+                    key={phase.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    data-testid={`living-phase-${phase.id}`}
+                    onClick={() => handleSelectLivingPhase(phase.id)}
+                    className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-semibold tracking-[0.05em] uppercase transition-all cursor-pointer sm:px-2.5 sm:py-0.5 sm:text-[10px]"
+                    style={
+                      isActive
+                        ? {
+                            backgroundColor: phase.accentHex,
+                            borderColor: '#fff1d4',
+                            color: '#14110c',
+                          }
+                        : {
+                            backgroundColor: 'rgba(255,255,255,0.06)',
+                            borderColor: 'rgba(255,255,255,0.14)',
+                            color: '#ede6da',
+                          }
+                    }
+                  >
+                    <span
+                      className="inline-block h-1.5 w-1.5 rounded-full"
+                      style={{
+                        backgroundColor: isActive ? '#14110c' : phase.accentHex,
+                      }}
+                    />
+                    <span>{lang === 'vi' ? phase.labelVi : phase.labelEn}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="hidden max-w-[270px] truncate text-[10px] text-[#d6cbb9] xl:inline">
+                {lang === 'vi' ? activeLivingPhaseSpec.captionVi : activeLivingPhaseSpec.captionEn}
+              </span>
+              <button
+                type="button"
+                aria-pressed={directorAutoCycle}
+                data-testid="living-auto-cycle-btn"
+                onClick={handleToggleAutoCycle}
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-semibold tracking-[0.07em] uppercase transition-colors cursor-pointer sm:px-2.5 sm:text-[10px]"
+                style={
+                  directorAutoCycle
+                    ? {
+                        backgroundColor: 'rgba(124, 181, 148, 0.24)',
+                        borderColor: '#8ad4a7',
+                        color: '#e8fff1',
+                      }
+                    : {
+                        backgroundColor: 'rgba(255,255,255,0.05)',
+                        borderColor: 'rgba(255,255,255,0.16)',
+                        color: '#d8cfc2',
+                      }
+                }
+              >
+                <span
+                  className="inline-block h-1.5 w-1.5 rounded-full"
+                  style={{
+                    backgroundColor: directorAutoCycle ? '#7ce5ad' : '#9c9284',
+                  }}
+                />
+                <span>{lang === 'vi' ? 'Tự Động' : 'Auto'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: 5 Architectural Camera Modes + Circadian Lighting Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
           {/* 5 Architectural Camera & Cutaway Modes */}
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Loft Camera Views">
             {(
@@ -1792,7 +2009,7 @@ export function Penthouse3DStage({
                 type="button"
                 onClick={() => {
                   onChangeCameraMode('living-lounge');
-                  onChangeSolarHour(16.5);
+                  handleSelectLivingPhase(DEFAULT_PENTHOUSE_PHASE_ID);
                 }}
                 aria-label="Reset camera and daylight"
                 title={lang === 'vi' ? 'Đặt lại góc nhìn chuẩn' : 'Reset hero framing'}
@@ -1801,6 +2018,7 @@ export function Penthouse3DStage({
                 <RotateCwIcon className="h-3 w-3" />
               </button>
             </div>
+          </div>
           </div>
         </div>
       </div>
