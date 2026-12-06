@@ -1,4 +1,4 @@
-import { lazy, startTransition, Suspense, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { lazy, startTransition, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { detectApiRuntimeMode } from './engines/apiClient';
 import type { FurnitureId } from './engines/catalog';
 import type { GlazingType, LatitudePreset } from './engines/daylightErgonomicsEngine';
@@ -190,6 +190,9 @@ export function App() {
   const deferredSolarHour = useDeferredValue(solarHour);
   const deferredKelvin = useDeferredValue(kelvin);
   const deferredItems = useDeferredValue(items);
+  const deferredWoodId = useDeferredValue(woodId);
+  const deferredFabricId = useDeferredValue(fabricId);
+  const deferredRoom = useDeferredValue(room);
   const [glazingType, setGlazingType] = useState<GlazingType>('triple-nordic-argon');
   const [latitudePreset, setLatitudePreset] = useState<LatitudePreset>('copenhagen');
 
@@ -202,6 +205,7 @@ export function App() {
   const [surfaceSelection, setSurfaceSelection] = useState<SurfaceTierSelection>(
     DEFAULT_SURFACE_SELECTION
   );
+  const deferredSurfaceSelection = useDeferredValue(surfaceSelection);
   const [includeSurfacesInBom, setIncludeSurfacesInBom] = useState<boolean>(true);
   const [bomCart, setBomCart] = useState<BomCartEntry[]>(() =>
     buildBomFromPlacedRoom(
@@ -217,12 +221,16 @@ export function App() {
     )
   );
 
-  // Bespoke Order / Escrow & Print State
+  // Bespoke Order / Escrow, Below-Fold Hydration & Print State
   const [paymentMode, setPaymentMode] = useState<'deposit' | 'full'>('deposit');
   const [stagePaused, setStagePaused] = useState<boolean>(false);
   const [cameraResetSignal, setCameraResetSignal] = useState<number>(0);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [docsOpen, setDocsOpen] = useState<boolean>(false);
+  const [belowFoldMounted, setBelowFoldMounted] = useState<boolean>(false);
+  const belowFoldSentinelRef = useRef<HTMLDivElement | null>(null);
+  const pendingPrintRef = useRef<boolean>(false);
+  const pendingAnchorRef = useRef<string | null>(null);
   const [proposalCode] = useState<string>('NA-2026-09');
   const [reservationId, setReservationId] = useState<string | null>(null);
   const [clientInfo, setClientInfo] = useState<ClientProposalInfo>({
@@ -268,20 +276,85 @@ export function App() {
     );
   }, [shortcutsOpen, docsOpen]);
 
+  // Defer BelowFoldStudios chunk loading strictly until user scrolls down, jumps via hash/keys, or prints
+  useEffect(() => {
+    if (belowFoldMounted) return;
+    const onHash = () => {
+      const h = window.location.hash.replace('#', '');
+      if (h && h !== 'loft-stage') {
+        pendingAnchorRef.current = h;
+        setBelowFoldMounted(true);
+      }
+    };
+    const onScroll = () => {
+      if (window.scrollY > 48) {
+        setBelowFoldMounted(true);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    if (window.location.hash && window.location.hash !== '#loft-stage') {
+      onHash();
+    }
+
+    const sentinel = belowFoldSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') {
+      return () => {
+        window.removeEventListener('hashchange', onHash);
+        window.removeEventListener('scroll', onScroll);
+      };
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (window.scrollY > 24 && entries.some((entry) => entry.isIntersecting)) {
+          setBelowFoldMounted(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '0px', threshold: 0.01 }
+    );
+    observer.observe(sentinel);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('scroll', onScroll);
+      observer.disconnect();
+    };
+  }, [belowFoldMounted]);
+
+  useEffect(() => {
+    if (!belowFoldMounted) return;
+    if (pendingPrintRef.current) {
+      pendingPrintRef.current = false;
+      const timer = window.setTimeout(() => window.print(), 220);
+      return () => window.clearTimeout(timer);
+    }
+    if (pendingAnchorRef.current) {
+      const targetId = pendingAnchorRef.current;
+      pendingAnchorRef.current = null;
+      const timer = window.setTimeout(() => {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 180);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [belowFoldMounted]);
+
   // Keep BOM cart automatically synchronized when room items, wood, or fabric mutate live in 3D!
   useEffect(() => {
-    setBomCart(buildBomFromPlacedRoom(deferredItems, woodId, fabricId));
-  }, [deferredItems, woodId, fabricId]);
+    startTransition(() => {
+      setBomCart(buildBomFromPlacedRoom(deferredItems, deferredWoodId, deferredFabricId));
+    });
+  }, [deferredItems, deferredWoodId, deferredFabricId]);
 
-  const metrics = useMemo(() => analyzeRoomLayout(room, deferredItems), [room, deferredItems]);
+  const metrics = useMemo(() => analyzeRoomLayout(deferredRoom, deferredItems), [deferredRoom, deferredItems]);
   const bomSummary = useMemo(() => calculateBomSummary(bomCart), [bomCart]);
   const surfaceEval = useMemo(
-    () => evaluateMaterialSpecification(surfaceSelection, metrics.areaM2),
-    [surfaceSelection, metrics.areaM2]
+    () => evaluateMaterialSpecification(deferredSurfaceSelection, metrics.areaM2),
+    [deferredSurfaceSelection, metrics.areaM2]
   );
   const furnitureLeadWeeks = useMemo(
-    () => computeCombinedLeadWeeks(woodId, fabricId),
-    [woodId, fabricId]
+    () => computeCombinedLeadWeeks(deferredWoodId, deferredFabricId),
+    [deferredWoodId, deferredFabricId]
   );
   const activeSurfaceForBoq = includeSurfacesInBom ? surfaceEval : null;
   const turnkeySummary = useMemo(
@@ -310,29 +383,37 @@ export function App() {
   }, [activePackageId, lang]);
 
   const handleSelectWood = (nextWood: WoodFinishId) => {
-    setWoodId(nextWood);
-    setActivePackageId('custom');
+    startTransition(() => {
+      setWoodId(nextWood);
+      setActivePackageId('custom');
+    });
   };
 
   const handleSelectFabric = (nextFabric: FabricFinishId) => {
-    setFabricId(nextFabric);
-    setActivePackageId('custom');
+    startTransition(() => {
+      setFabricId(nextFabric);
+      setActivePackageId('custom');
+    });
   };
 
   const handleChangeSurfaceSelection = (nextSel: SurfaceTierSelection) => {
-    setSurfaceSelection(nextSel);
-    setActivePackageId('custom');
+    startTransition(() => {
+      setSurfaceSelection(nextSel);
+      setActivePackageId('custom');
+    });
   };
 
   const handleApplyPackage = (pkgId: NordicPackageId) => {
     const pkg = getNordicPackage(pkgId);
-    setActivePackageId(pkg.id);
-    setWoodId(pkg.woodId);
-    setFabricId(pkg.fabricId);
-    setSurfaceSelection({ ...pkg.surfaces });
-    setSolarHour(pkg.defaultSolarHour);
-    setKelvin(pkg.defaultKelvin);
-    setGlazingType(pkg.glazingType);
+    startTransition(() => {
+      setActivePackageId(pkg.id);
+      setWoodId(pkg.woodId);
+      setFabricId(pkg.fabricId);
+      setSurfaceSelection({ ...pkg.surfaces });
+      setSolarHour(pkg.defaultSolarHour);
+      setKelvin(pkg.defaultKelvin);
+      setGlazingType(pkg.glazingType);
+    });
   };
 
   const handlePinCurrentToSlot = (slotIndex: number) => {
@@ -351,21 +432,27 @@ export function App() {
       surfaces: { ...surfaceSelection },
       items: items.map((it) => ({ ...it })),
     };
-    setComparisonSlots((prev) => prev.map((s, idx) => (idx === slotIndex ? snap : s)));
+    startTransition(() => {
+      setComparisonSlots((prev) => prev.map((s, idx) => (idx === slotIndex ? snap : s)));
+    });
   };
 
   const handleApplyComparisonSlot = (slot: ConfigurationSnapshot) => {
-    setWoodId(slot.woodId);
-    setFabricId(slot.fabricId);
-    setSurfaceSelection({ ...slot.surfaces });
-    setActivePackageId(slot.packageId);
+    startTransition(() => {
+      setWoodId(slot.woodId);
+      setFabricId(slot.fabricId);
+      setSurfaceSelection({ ...slot.surfaces });
+      setActivePackageId(slot.packageId);
+    });
   };
 
   const handleChangeRoom = (nextDims: RoomDimensions) => {
     const safe = clampRoomDimensions(nextDims);
-    setRoom(safe);
-    setItems((prev) => clampAllItemsToRoom(prev, safe));
-    setActivePresetId('custom');
+    startTransition(() => {
+      setRoom(safe);
+      setItems((prev) => clampAllItemsToRoom(prev, safe));
+      setActivePresetId('custom');
+    });
   };
 
   const handleChangeItems = (nextItems: PlacedFurniture[]) => {
@@ -375,12 +462,14 @@ export function App() {
 
   const handleLoadPreset = (preset: ArchitecturalPreset) => {
     const clonedItems = preset.items.map((item) => ({ ...item }));
-    setRoom(preset.dimensions);
-    setItems(clonedItems);
-    setWoodId(preset.defaultWoodId);
-    setFabricId(preset.defaultFabricId);
-    setActivePresetId(preset.id);
-    setSelectedId(clonedItems[1]?.instanceId ?? clonedItems[0]?.instanceId ?? null);
+    startTransition(() => {
+      setRoom(preset.dimensions);
+      setItems(clonedItems);
+      setWoodId(preset.defaultWoodId);
+      setFabricId(preset.defaultFabricId);
+      setActivePresetId(preset.id);
+      setSelectedId(clonedItems[1]?.instanceId ?? clonedItems[0]?.instanceId ?? null);
+    });
   };
 
   const handlePlaceFurniture = (catalogId: FurnitureId) => {
@@ -413,52 +502,77 @@ export function App() {
       fabricId,
       items: items.map((it) => ({ ...it })),
     };
-    setSavedDesigns((prev) => [entry, ...prev].slice(0, 6));
+    startTransition(() => {
+      setSavedDesigns((prev) => [entry, ...prev].slice(0, 6));
+    });
   };
 
   const handleLoadSavedDesign = (design: SavedRoomDesign) => {
     const safeDims = clampRoomDimensions(design.dimensions);
     const safeItems = clampAllItemsToRoom(design.items, safeDims);
-    setRoom(safeDims);
-    setItems(safeItems);
-    setWoodId(design.woodId);
-    setFabricId(design.fabricId);
-    setActivePresetId('custom');
-    setSelectedId(safeItems[0]?.instanceId ?? null);
+    startTransition(() => {
+      setRoom(safeDims);
+      setItems(safeItems);
+      setWoodId(design.woodId);
+      setFabricId(design.fabricId);
+      setActivePresetId('custom');
+      setSelectedId(safeItems[0]?.instanceId ?? null);
+    });
   };
 
   const handleDeleteSavedDesign = (id: string) => {
-    setSavedDesigns((prev) => prev.filter((d) => d.id !== id));
+    startTransition(() => {
+      setSavedDesigns((prev) => prev.filter((d) => d.id !== id));
+    });
   };
 
   const handleSyncRoomToBom = () => {
-    setBomCart(buildBomFromPlacedRoom(items, woodId, fabricId));
+    startTransition(() => {
+      setBomCart(buildBomFromPlacedRoom(items, woodId, fabricId));
+    });
   };
 
   const handleAddToBom = (catalogId: FurnitureId) => {
     const key = makeBomEntryKey(catalogId, woodId, fabricId);
-    setBomCart((prev) => {
-      const existing = prev.find((e) => e.key === key);
-      if (existing) {
-        return prev.map((e) => (e.key === key ? { ...e, quantity: e.quantity + 1 } : e));
-      }
-      return [...prev, { key, catalogId, woodId, fabricId, quantity: 1 }];
+    startTransition(() => {
+      setBomCart((prev) => {
+        const existing = prev.find((e) => e.key === key);
+        if (existing) {
+          return prev.map((e) => (e.key === key ? { ...e, quantity: e.quantity + 1 } : e));
+        }
+        return [...prev, { key, catalogId, woodId, fabricId, quantity: 1 }];
+      });
     });
   };
 
   const handleUpdateBomQty = (key: string, delta: number) => {
-    setBomCart((prev) =>
-      prev
-        .map((e) => (e.key === key ? { ...e, quantity: e.quantity + delta } : e))
-        .filter((e) => e.quantity > 0)
-    );
+    startTransition(() => {
+      setBomCart((prev) =>
+        prev
+          .map((e) => (e.key === key ? { ...e, quantity: e.quantity + delta } : e))
+          .filter((e) => e.quantity > 0)
+      );
+    });
   };
 
   const handleRemoveBomLine = (key: string) => {
-    setBomCart((prev) => prev.filter((e) => e.key !== key));
+    startTransition(() => {
+      setBomCart((prev) => prev.filter((e) => e.key !== key));
+    });
+  };
+
+  const handleChangeCurrency = (nextCurrency: CurrencyCode) => {
+    startTransition(() => {
+      setCurrency(nextCurrency);
+    });
   };
 
   const handlePrintProposal = () => {
+    if (!belowFoldMounted) {
+      pendingPrintRef.current = true;
+      setBelowFoldMounted(true);
+      return;
+    }
     window.print();
   };
 
@@ -478,7 +592,12 @@ export function App() {
           const anchor = SECTION_ANCHORS[action.index];
           if (anchor) {
             e.preventDefault();
-            document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            if (!belowFoldMounted) {
+              pendingAnchorRef.current = anchor;
+              setBelowFoldMounted(true);
+            } else {
+              document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
           }
           break;
         }
@@ -509,7 +628,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedId]);
+  }, [selectedId, belowFoldMounted]);
 
   return (
     <div className="min-h-screen">
@@ -518,7 +637,7 @@ export function App() {
         lang={lang}
         onToggleLang={() => setLang((prev) => (prev === 'en' ? 'vi' : 'en'))}
         currency={currency}
-        onChangeCurrency={setCurrency}
+        onChangeCurrency={handleChangeCurrency}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         bomUnits={bomSummary.totalUnits}
@@ -660,65 +779,73 @@ export function App() {
           </Suspense>
         </section>
 
-        {/* CONSOLIDATED BELOW-FOLD STUDIOS (Single lazy chunk — zero T=0 TCP burst!) */}
-        <Suspense fallback={<SectionSuspenseFallback label="Architectural CAD, Comparator & Turnkey BOQ Studios" />}>
-          <BelowFoldStudios
-            t={t}
-            lang={lang}
-            currency={currency}
-            room={room}
-            onChangeRoom={handleChangeRoom}
-            items={items}
-            onChangeItems={handleChangeItems}
-            selectedId={selectedId}
-            onSelectId={setSelectedId}
-            activePresetId={activePresetId}
-            onLoadPreset={handleLoadPreset}
-            onPlaceFurniture={handlePlaceFurniture}
-            onPlaceFromCollection={handlePlaceFromCollection}
-            woodId={woodId}
-            fabricId={fabricId}
-            metrics={metrics}
-            savedDesigns={savedDesigns}
-            onSaveDesign={handleSaveDesign}
-            onLoadSavedDesign={handleLoadSavedDesign}
-            onDeleteSavedDesign={handleDeleteSavedDesign}
-            onSyncRoomToBom={handleSyncRoomToBom}
-            solarHour={solarHour}
-            rulerMode={rulerMode}
-            onToggleRulerMode={() => setRulerMode((v) => !v)}
-            measurementUnit={measurementUnit}
-            onChangeMeasurementUnit={setMeasurementUnit}
-            measurements={measurements}
-            onAddMeasurement={(m) => setMeasurements((prev) => [...prev, m])}
-            onClearMeasurements={() => setMeasurements([])}
-            activePackageId={activePackageId}
-            onApplyPackage={handleApplyPackage}
-            comparisonSlots={comparisonSlots}
-            onPinCurrentToSlot={handlePinCurrentToSlot}
-            onApplyComparisonSlot={handleApplyComparisonSlot}
-            surfaceSelection={surfaceSelection}
-            onChangeSurfaceSelection={handleChangeSurfaceSelection}
-            surfaceEval={surfaceEval}
-            activeSurfaceForBoq={activeSurfaceForBoq}
-            kelvin={kelvin}
-            onChangeKelvin={setKelvin}
-            includeSurfacesInBom={includeSurfacesInBom}
-            onToggleIncludeSurfacesInBom={() => setIncludeSurfacesInBom((prev) => !prev)}
-            onAddToBom={handleAddToBom}
-            proposalCode={proposalCode}
-            activeProjectTitle={activeProjectTitle}
-            bomSummary={bomSummary}
-            turnkeySummary={turnkeySummary}
-            onUpdateBomQty={handleUpdateBomQty}
-            onRemoveBomLine={handleRemoveBomLine}
-            onPrintProposal={handlePrintProposal}
-            clientInfo={clientInfo}
-            onChangeClientInfo={setClientInfo}
-            paymentMode={paymentMode}
-            onChangePaymentMode={setPaymentMode}
-          />
-        </Suspense>
+        {/* STRICTLY LAZY BELOW-FOLD STUDIOS (Mounted on scroll/anchor/print — ZERO T=0 bytes!) */}
+        <div ref={belowFoldSentinelRef} id={belowFoldMounted ? undefined : 'bom'}>
+          {belowFoldMounted ? (
+            <Suspense fallback={<SectionSuspenseFallback label="Architectural CAD, Comparator & Turnkey BOQ Studios" />}>
+              <BelowFoldStudios
+                t={t}
+                lang={lang}
+                currency={currency}
+                room={room}
+                onChangeRoom={handleChangeRoom}
+                items={items}
+                onChangeItems={handleChangeItems}
+                selectedId={selectedId}
+                onSelectId={setSelectedId}
+                activePresetId={activePresetId}
+                onLoadPreset={handleLoadPreset}
+                onPlaceFurniture={handlePlaceFurniture}
+                onPlaceFromCollection={handlePlaceFromCollection}
+                woodId={woodId}
+                fabricId={fabricId}
+                metrics={metrics}
+                savedDesigns={savedDesigns}
+                onSaveDesign={handleSaveDesign}
+                onLoadSavedDesign={handleLoadSavedDesign}
+                onDeleteSavedDesign={handleDeleteSavedDesign}
+                onSyncRoomToBom={handleSyncRoomToBom}
+                solarHour={solarHour}
+                rulerMode={rulerMode}
+                onToggleRulerMode={() => setRulerMode((v) => !v)}
+                measurementUnit={measurementUnit}
+                onChangeMeasurementUnit={setMeasurementUnit}
+                measurements={measurements}
+                onAddMeasurement={(m) => setMeasurements((prev) => [...prev, m])}
+                onClearMeasurements={() => setMeasurements([])}
+                activePackageId={activePackageId}
+                onApplyPackage={handleApplyPackage}
+                comparisonSlots={comparisonSlots}
+                onPinCurrentToSlot={handlePinCurrentToSlot}
+                onApplyComparisonSlot={handleApplyComparisonSlot}
+                surfaceSelection={surfaceSelection}
+                onChangeSurfaceSelection={handleChangeSurfaceSelection}
+                surfaceEval={surfaceEval}
+                activeSurfaceForBoq={activeSurfaceForBoq}
+                kelvin={kelvin}
+                onChangeKelvin={setKelvin}
+                includeSurfacesInBom={includeSurfacesInBom}
+                onToggleIncludeSurfacesInBom={() =>
+                  startTransition(() => setIncludeSurfacesInBom((prev) => !prev))
+                }
+                onAddToBom={handleAddToBom}
+                proposalCode={proposalCode}
+                activeProjectTitle={activeProjectTitle}
+                bomSummary={bomSummary}
+                turnkeySummary={turnkeySummary}
+                onUpdateBomQty={handleUpdateBomQty}
+                onRemoveBomLine={handleRemoveBomLine}
+                onPrintProposal={handlePrintProposal}
+                clientInfo={clientInfo}
+                onChangeClientInfo={setClientInfo}
+                paymentMode={paymentMode}
+                onChangePaymentMode={setPaymentMode}
+              />
+            </Suspense>
+          ) : (
+            <SectionSuspenseFallback label="Architectural CAD, Comparator & Turnkey BOQ Studios" />
+          )}
+        </div>
       </main>
 
       <Footer t={t} />

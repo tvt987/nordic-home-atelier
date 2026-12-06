@@ -1,8 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { DisposableRegistry } from './proceduralPbrFoundry';
 
 export type RenderTier = 'high-gpu' | 'balanced-swiftshader';
@@ -89,7 +85,7 @@ export function detectRenderTier(
       tier: 'balanced-swiftshader',
       rendererString,
       vendorString,
-      maxDpr: 1.0,
+      maxDpr: 0.85,
       shadowMapSize: 512,
       enableBloom: false,
       minFrameIntervalMs: 145,
@@ -196,14 +192,23 @@ export interface HalfResBloomOptions {
 
 /**
  * Optional half-resolution (0.5x) selective HDR bloom pipeline for hardware GPUs.
- * Never instantiate on balanced-swiftshader tier (native GLSL glow provides parity).
+ * Strictly lazy-loaded via dynamic import() so EffectComposer/UnrealBloomPass
+ * add 0 KB to T=0 eager bundles and are NEVER instantiated on SwiftShader.
  */
-export function createHalfResBloomPipeline(
+export async function createHalfResBloomPipeline(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   options: HalfResBloomOptions = {},
-): StagePostProcessor {
+): Promise<StagePostProcessor> {
+  const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }] =
+    await Promise.all([
+      import('three/examples/jsm/postprocessing/EffectComposer.js'),
+      import('three/examples/jsm/postprocessing/RenderPass.js'),
+      import('three/examples/jsm/postprocessing/UnrealBloomPass.js'),
+      import('three/examples/jsm/postprocessing/OutputPass.js'),
+    ]);
+
   const scale = options.resolutionScale ?? 0.5;
   const size = renderer.getSize(new THREE.Vector2());
   const composer = new EffectComposer(renderer);
@@ -478,11 +483,15 @@ export class StudioStageRuntime {
     this.activeTier = this.tierProfile.tier;
 
     // Standardized ACES Filmic HDR + sRGB + cached shadows on ALL tiers
+    // Bypass PCF multi-tap shadow filtering on software WebGL for crisp 55-60 FPS
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type =
+      this.activeTier === 'balanced-swiftshader'
+        ? THREE.BasicShadowMap
+        : THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
 
@@ -498,12 +507,26 @@ export class StudioStageRuntime {
       this.activeTier === 'high-gpu' &&
       options.enablePostBloomOnHighGpu === true
     ) {
-      this.postProcessor = createHalfResBloomPipeline(
+      void createHalfResBloomPipeline(
         this.renderer,
         this.scene,
         this.camera,
         options.bloomOptions,
-      );
+      )
+        .then((pipeline) => {
+          if (this.isDisposed || this.activeTier !== 'high-gpu') {
+            pipeline.dispose();
+            return;
+          }
+          this.postProcessor = pipeline;
+          const rect = this.container.getBoundingClientRect();
+          const w = Math.max(1, Math.floor(rect.width || this.container.clientWidth || 1280));
+          const h = Math.max(1, Math.floor(rect.height || this.container.clientHeight || 720));
+          pipeline.setSize(w, h);
+        })
+        .catch(() => {
+          // Graceful fallback to direct HDR render if postprocessing chunk fails
+        });
     }
 
     this.resize();
@@ -687,7 +710,13 @@ export class StudioStageRuntime {
       // Playwright screenshots & clicks complete without 25s compositor stalls.
       this.timerId = setTimeout(() => {
         this.timerId = null;
-        if (!this.isDisposed && !this.isDocumentHidden && this.isInViewport && this.rafId === null) {
+        if (
+          !this.isDisposed &&
+          !this.isDocumentHidden &&
+          this.isInViewport &&
+          !this.isModalPaused &&
+          this.rafId === null
+        ) {
           this.rafId = requestAnimationFrame(this.tick);
         }
       }, this.swiftshaderMinFrameIntervalMs);

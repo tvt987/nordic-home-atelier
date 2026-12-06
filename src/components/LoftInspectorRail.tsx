@@ -204,11 +204,12 @@ export function LoftInspectorRail({
   );
 
   const packageDeltas = useMemo(
-    () => buildPackageDeltaTable(items, metrics.areaM2),
-    [items, metrics.areaM2]
+    () => (activeTab === 'packages' ? buildPackageDeltaTable(items, metrics.areaM2) : []),
+    [activeTab, items, metrics.areaM2]
   );
 
   const evaluatedSlots = useMemo(() => {
+    if (activeTab !== 'compare') return [];
     const base = comparisonSlots[0]
       ? evaluateConfigurationSnapshot(comparisonSlots[0])
       : null;
@@ -219,9 +220,15 @@ export function LoftInspectorRail({
         base?.turnkey.totalEmbodiedCarbonKgCo2e
       )
     );
-  }, [comparisonSlots]);
+  }, [activeTab, comparisonSlots]);
 
-  const sunPoly = useMemo(() => computeFloorplanSunPolygon(room, solarHour), [room, solarHour]);
+  const sunPoly = useMemo(
+    () =>
+      activeTab === 'cad'
+        ? computeFloorplanSunPolygon(room, solarHour)
+        : { visible: false, points: [] as Array<{ xM: number; yM: number }>, tintHex: '#f0b865', opacity: 0, depthM: 0 },
+    [activeTab, room, solarHour]
+  );
 
   const wood = getWoodFinish(woodId);
   const fabric = getFabricFinish(fabricId);

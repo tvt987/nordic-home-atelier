@@ -58,11 +58,28 @@ import type { Language } from '../i18n/translations';
 import {
   AlertTriangleIcon,
   CheckIcon,
+  CompassRoseIcon,
   LampBulbIcon,
   RotateCwIcon,
+  SoundWaveIcon,
   SunIcon,
   TriangleRulerIcon,
 } from './Icons';
+import {
+  createNordicAudioFoley,
+  type NordicAudioFoleyController,
+} from '../engines/nordicAudioFoley';
+import {
+  createGuidedTourState,
+  evaluateGuidedTourPose,
+  getGuidedTourStop,
+  GUIDED_TOUR_STOPS,
+  jumpToGuidedTourStop,
+  stepGuidedTour,
+  stopGuidedTour,
+  toggleGuidedTour,
+  type GuidedTourState,
+} from '../engines/penthouseGuidedTour';
 import {
   createPenthouseDirectorState,
   DEFAULT_PENTHOUSE_PHASE_ID,
@@ -342,6 +359,9 @@ export function Penthouse3DStage({
   const [showNkbaLasers, setShowNkbaLasers] = useState<boolean>(false);
   const [directorPhaseId, setDirectorPhaseId] = useState<PenthousePhaseId>(DEFAULT_PENTHOUSE_PHASE_ID);
   const [directorAutoCycle, setDirectorAutoCycle] = useState<boolean>(false);
+  const [tourActive, setTourActive] = useState<boolean>(false);
+  const [tourStopIndex, setTourStopIndex] = useState<number>(0);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
   const [pendingRulerStart, setPendingRulerStart] = useState<RulerPoint2D | null>(null);
   const [projectedRulers, setProjectedRulers] = useState<ProjectedMeasurement[]>([]);
   const [dragFeedback, setDragFeedback] = useState<{
@@ -349,6 +369,31 @@ export function Penthouse3DStage({
     status: 'clear' | 'tight' | 'collision';
     detail: string;
   } | null>(null);
+
+  const tourRef = useRef<GuidedTourState>(createGuidedTourState(false));
+  const foleyRef = useRef<NordicAudioFoleyController | null>(null);
+
+  // Initialize Opt-In Procedural Web Audio Foley (strictly muted by default; zero AudioContext until ON)
+  useEffect(() => {
+    const controller = createNordicAudioFoley({
+      initialSolarHour: solarHour,
+      initialKelvin: kelvin,
+    });
+    foleyRef.current = controller;
+    return () => {
+      controller.dispose();
+      foleyRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    foleyRef.current?.setPaused(isPaused);
+  }, [isPaused]);
+
+  useEffect(() => {
+    foleyRef.current?.updateAmbience(solarHour, kelvin);
+  }, [solarHour, kelvin]);
 
   const envelope = useMemo(() => computePenthouseEnvelope(room), [room]);
   const solar = useMemo(() => computeSolarLightingState(solarHour), [solarHour]);
@@ -470,6 +515,7 @@ export function Penthouse3DStage({
     islandRefs: KitchenIslandRefs;
     furnitureRoot: THREE.Group;
     furnitureMap: Map<string, BuiltInstanceEntry>;
+    pickTargets: THREE.Object3D[];
     nkbaLasers: NkbaLaserRefs;
     halo: ReturnType<typeof buildFootprintHalo>;
     livingActors: LivingPenthouseActorsRefs;
@@ -564,7 +610,7 @@ export function Penthouse3DStage({
         hasRaycast: true,
         enablePostBloomOnHighGpu: false, // Native HDR glow ensures 100% GPU <-> SwiftShader parity
         swiftshaderMinFrameIntervalMs: 145,
-        swiftshaderMaxDpr: 1.0,
+        swiftshaderMaxDpr: 0.72,
         preserveDrawingBuffer: false,
         onResize: (w, h) => {
           cachedCanvasRect = null;
@@ -668,6 +714,13 @@ export function Penthouse3DStage({
     scene.add(halo.group);
 
     const livingActors = buildLivingPenthouseActors(envelopeRef.current, materials);
+    if (runtime.renderTier === 'balanced-swiftshader') {
+      livingActors.rootGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = false;
+        }
+      });
+    }
     scene.add(livingActors.rootGroup);
     updateLivingPenthouseActors(
       livingActors,
@@ -691,6 +744,7 @@ export function Penthouse3DStage({
       islandRefs,
       furnitureRoot,
       furnitureMap: new Map(),
+      pickTargets: [islandRefs.group],
       nkbaLasers,
       halo,
       livingActors,
@@ -790,12 +844,8 @@ export function Penthouse3DStage({
         return;
       }
 
-      // 1. Check direct hit against 3D furniture pieces + Kitchen Island first
-      const furnitureTargets: THREE.Object3D[] = [
-        ...Array.from(ctx.furnitureMap.values()).map((entry) => entry.group),
-        ctx.islandRefs.group,
-      ];
-      const fHits = runtime.scratch.raycaster.intersectObjects(furnitureTargets, true);
+      // 1. Check direct hit against 3D furniture pieces + Kitchen Island first (pre-allocated pickTargets)
+      const fHits = runtime.scratch.raycaster.intersectObjects(ctx.pickTargets, true);
       if (fHits.length > 0 && runtime.scratch.raycaster.ray.intersectPlane(floorPlane, hitPoint)) {
         let chosen = findDraggableAncestor(fHits[0]!.object);
         for (const hit of fHits) {
@@ -862,6 +912,10 @@ export function Penthouse3DStage({
       }
 
       // Allow smooth orbit dragging on empty space / architectural surfaces
+      if (tourRef.current.active) {
+        tourRef.current = stopGuidedTour(tourRef.current);
+        setTourActive(false);
+      }
       canvas.setPointerCapture(e.pointerId);
       activeInteraction = {
         kind: 'orbit',
@@ -892,11 +946,7 @@ export function Penthouse3DStage({
 
         getNdc(e.clientX, e.clientY);
         runtime.scratch.raycaster.setFromCamera(runtime.scratch.vec2A, ctx.camera);
-        const hoverTargets: THREE.Object3D[] = [
-          ...Array.from(ctx.furnitureMap.values()).map((entry) => entry.group),
-          ctx.islandRefs.group,
-        ];
-        const hoverHits = runtime.scratch.raycaster.intersectObjects(hoverTargets, true);
+        const hoverHits = runtime.scratch.raycaster.intersectObjects(ctx.pickTargets, true);
         const anc = hoverHits.length > 0 ? findDraggableAncestor(hoverHits[0]!.object) : null;
         const nextHoverKey = anc ? (anc.kind === 'furniture' ? anc.instanceId : anc.kind) : '';
         if (nextHoverKey !== lastHoverKey) {
@@ -1094,27 +1144,59 @@ export function Penthouse3DStage({
     // -----------------------------------------------------------------------
     let hudSyncCounter = 0;
     let lastEnvKey = '';
+    let lastLightingKey = '';
+    let cachedAtmosphere = evaluateDiurnalAtmosphere(solarRef.current.hour, 'vernal', 55.68);
+    let lastRulerDigest = '';
 
     runtime.start((dt, elapsedSec, scratch) => {
       const ctx = sceneCtxRef.current;
       if (!ctx) return;
 
       const isSw = ctx.runtime.renderTier === 'balanced-swiftshader';
+      const clampedDt = pausedRef.current ? 0 : Math.min(0.05, dt);
       const effectiveDt = pausedRef.current
         ? 0
         : isSw
           ? Math.max(dt, 0.1)
           : Math.max(dt, 0.016);
       const rigNow = camRigRef.current;
-      const camSpeed = 9.5;
+      const envNow = envelopeRef.current;
 
-      // 1. Camera Pose Interpolation
-      camera.fov = dampValue(camera.fov, rigNow.desiredFov, camSpeed, effectiveDt);
-      camera.updateProjectionMatrix();
+      // 0. Guided Cinematic Camera Tour Kinematics (Cartesian interior glide — ZERO wall swing!)
+      const tourActiveNow = tourRef.current.active;
+      let tourDesiredPosX = 0;
+      let tourDesiredPosY = 0;
+      let tourDesiredPosZ = 0;
+      if (tourActiveNow) {
+        const tourStep = stepGuidedTour(tourRef.current, clampedDt);
+        tourRef.current = tourStep.state;
+        const tourPose = evaluateGuidedTourPose(tourRef.current, envNow);
+
+        if (tourStep.stopChanged) {
+          setTourStopIndex(tourStep.state.stopIndex);
+          foleyRef.current?.playTimberChime('tour');
+          onChangeSolarHourRef.current(getGuidedTourStop(tourStep.state.stopIndex).targetSolarHour);
+        }
+
+        rigNow.desiredFov = tourPose.fov;
+        rigNow.desiredOrbitTarget.set(tourPose.target[0], tourPose.target[1], tourPose.target[2]);
+        tourDesiredPosX = tourPose.position[0];
+        tourDesiredPosY = tourPose.position[1];
+        tourDesiredPosZ = tourPose.position[2];
+      }
+
+      const camSpeed = tourActiveNow ? 5.6 : 9.5;
+
+      // 1. Camera Pose Interpolation (guarded updateProjectionMatrix!)
+      const nextFov = dampValue(camera.fov, rigNow.desiredFov, camSpeed, effectiveDt);
+      if (Math.abs(nextFov - camera.fov) > 1e-4) {
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
+      }
 
       const modeNow = cameraModeRef.current;
-      const inCutaway = isCutawayCamera(modeNow);
-      const inWalkthrough = isWalkthroughCamera(modeNow);
+      const inCutaway = !tourActiveNow && isCutawayCamera(modeNow);
+      const inWalkthrough = !tourActiveNow && isWalkthroughCamera(modeNow);
 
       // Hide vaulted ceiling beams during Dollhouse Cutaway & Kitchen Island elevated views
       ctx.shell.vaultedCeilingGroup.visible = !inCutaway;
@@ -1127,7 +1209,28 @@ export function Penthouse3DStage({
       }
       ctx.sectionCtrl.update(effectiveDt, 11.0);
 
-      if (inWalkthrough) {
+      if (tourActiveNow) {
+        // Direct Cartesian damping strictly clamped inside the loft envelope (zero spherical wall clip!)
+        scratch.vec3A.set(tourDesiredPosX, tourDesiredPosY, tourDesiredPosZ);
+        dampVector3(camera.position, scratch.vec3A, camSpeed, effectiveDt);
+        const maxCamX = envNow.widthM / 2 - 0.55;
+        const maxCamZ = envNow.depthM / 2 - 0.55;
+        camera.position.x = THREE.MathUtils.clamp(camera.position.x, -maxCamX, maxCamX);
+        camera.position.y = THREE.MathUtils.clamp(camera.position.y, 1.15, envNow.ceilingHeightM - 0.42);
+        camera.position.z = THREE.MathUtils.clamp(camera.position.z, -maxCamZ, maxCamZ);
+
+        dampVector3(rigNow.orbitTarget, rigNow.desiredOrbitTarget, camSpeed, effectiveDt);
+        camera.lookAt(rigNow.orbitTarget);
+
+        // Keep orbit rig synced to current Cartesian pose so exiting Tour has ZERO jump!
+        scratch.vec3D.subVectors(camera.position, rigNow.orbitTarget);
+        const curRadius = Math.max(0.6, scratch.vec3D.length());
+        rigNow.orbitRadius = rigNow.desiredOrbitRadius = curRadius;
+        rigNow.orbitPhi = rigNow.desiredOrbitPhi = Math.acos(
+          THREE.MathUtils.clamp(scratch.vec3D.y / curRadius, -0.99, 0.99)
+        );
+        rigNow.orbitTheta = rigNow.desiredOrbitTheta = Math.atan2(scratch.vec3D.x, scratch.vec3D.z);
+      } else if (inWalkthrough) {
         dampVector3(rigNow.fpPos, rigNow.desiredFpPos, camSpeed, effectiveDt);
         rigNow.fpYawDeg = dampValue(rigNow.fpYawDeg, rigNow.desiredFpYawDeg, camSpeed, effectiveDt);
         rigNow.fpPitchDeg = dampValue(rigNow.fpPitchDeg, rigNow.desiredFpPitchDeg, camSpeed, effectiveDt);
@@ -1155,111 +1258,114 @@ export function Penthouse3DStage({
 
       // 2. Dirty-Checked Cached PMREM IBL + Diurnal Atmosphere + 5 Custom GLSL Shaders
       const s = solarRef.current;
-      const atmosphere = evaluateDiurnalAtmosphere(s.hour, 'vernal', 55.68); // Copenhagen 55.68°N
       const nightFactor = THREE.MathUtils.clamp((s.hour - 18.2) / 1.8, 0, 1);
-      const nextEnvKey = nightFactor > 0.35 ? 'softbox-night' : `sky-${atmosphere.activeKeyframe}`;
+      const lightingKey = `${s.hour.toFixed(2)}|${kelvinRef.current}|${ctx.furnitureMap.size}`;
 
-      if (nextEnvKey !== lastEnvKey) {
-        lastEnvKey = nextEnvKey;
-        if (nightFactor > 0.35) {
-          ctx.softboxPmrem.applyToScene(scene, 0.34);
+      if (lightingKey !== lastLightingKey) {
+        lastLightingKey = lightingKey;
+        cachedAtmosphere = evaluateDiurnalAtmosphere(s.hour, 'vernal', 55.68); // Copenhagen 55.68°N
+        const nextEnvKey = nightFactor > 0.35 ? 'softbox-night' : `sky-${cachedAtmosphere.activeKeyframe}`;
+
+        if (nextEnvKey !== lastEnvKey) {
+          lastEnvKey = nextEnvKey;
+          if (nightFactor > 0.35) {
+            ctx.softboxPmrem.applyToScene(scene, 0.34);
+          } else {
+            ctx.skyPmrem.applyToScene(scene, ctx.runtime.renderer, s.hour, 'vernal');
+            scene.environment = ctx.skyPmrem.getKeyframeTexture(cachedAtmosphere.activeKeyframe);
+          }
+        }
+        scene.environmentIntensity =
+          nightFactor > 0.35
+            ? THREE.MathUtils.lerp(0.62, isSw ? 0.34 : 0.24, nightFactor)
+            : Math.max(0.84, cachedAtmosphere.envIntensity * 1.05);
+
+        ctx.runtime.renderer.toneMappingExposure = THREE.MathUtils.lerp(s.exposure, 0.9, nightFactor);
+
+        ctx.sunLight.position.set(s.sunPosition.x, s.sunPosition.y, s.sunPosition.z);
+        ctx.sunLight.color.set(nightFactor > 0.5 ? '#556e9c' : s.sunColorHex);
+        ctx.sunLight.intensity = s.sunIntensity * THREE.MathUtils.lerp(1.15, 0.14, nightFactor);
+
+        ctx.hemiLight.color.set(nightFactor > 0.5 ? '#2c3957' : s.hemiSkyHex);
+        ctx.hemiLight.groundColor.set(nightFactor > 0.45 ? '#543219' : s.hemiGroundHex);
+        ctx.hemiLight.intensity = THREE.MathUtils.lerp(s.hemiIntensity * 1.06, 0.42, nightFactor);
+
+        // Calibrated warm candlelight/hearth DirectionalLight key + zero-PointLight bounce rig
+        const lampTint = scratch.colorA.set(kelvinToHex(kelvinRef.current));
+        if (nightFactor > 0.12) {
+          ctx.fillLight.color.copy(lampTint);
+          ctx.fillLight.position.set(1.2, 3.0, 2.4);
+          ctx.fillLight.intensity = THREE.MathUtils.lerp(0.48, 1.68, nightFactor);
         } else {
-          ctx.skyPmrem.applyToScene(scene, ctx.runtime.renderer, s.hour, 'vernal');
-          scene.environment = ctx.skyPmrem.getKeyframeTexture(atmosphere.activeKeyframe);
+          ctx.fillLight.color.setHex(0xf6ead8);
+          ctx.fillLight.position.set(6.5, 4.8, 5.5);
+          ctx.fillLight.intensity = 0.48;
+        }
+
+        // Update SectionCutawayGLSL (#3) lighting uniforms
+        (ctx.shell.cutawayWallMat.uniforms.uSunDirection!.value as THREE.Vector3).set(
+          s.sunDirection.x,
+          s.sunDirection.y,
+          s.sunDirection.z
+        );
+        (ctx.shell.cutawayWallMat.uniforms.uSunColor!.value as THREE.Color).set(s.sunColorHex);
+        (ctx.shell.cutawayWallMat.uniforms.uAmbientColor!.value as THREE.Color).set(
+          nightFactor > 0.5 ? '#2d3954' : s.hemiSkyHex
+        );
+
+        // Update VolumetricSunShaftGLSL (#4) static color/opacity
+        const shaftAlpha = Math.max(0.03, s.sunbeamOpacity * 1.18) * (1 - nightFactor);
+        ctx.shell.sunbeamGroup.visible = s.hour < 19.1;
+        ctx.shell.sunbeamMat.uniforms.uOpacity!.value = shaftAlpha;
+        (ctx.shell.sunbeamMat.uniforms.uSunColor!.value as THREE.Color).set(s.sunColorHex);
+
+        // Circadian Kelvin-tuned emissive luminaires + additive warm bounce glow pools (NUM_POINT_LIGHTS=0!)
+        const hyggeBoost = 0.38 + Math.max(s.hyggeLampIntensity, nightFactor) * 2.95;
+        const bounceOpacity = 0.06 + Math.max(s.hyggeLampIntensity, nightFactor) * 0.38;
+
+        ctx.islandRefs.pendantBulbMat.emissive.copy(lampTint);
+        ctx.islandRefs.pendantBulbMat.emissiveIntensity = hyggeBoost;
+        ctx.islandRefs.pendantBounceMat.color.copy(lampTint);
+        ctx.islandRefs.pendantBounceMat.opacity = bounceOpacity;
+
+        ctx.shell.loungePendantBulbMat.emissive.copy(lampTint);
+        ctx.shell.loungePendantBulbMat.emissiveIntensity = hyggeBoost;
+        ctx.shell.loungeBounceMat.color.copy(lampTint);
+        ctx.shell.loungeBounceMat.opacity = bounceOpacity * 1.08;
+
+        ctx.shell.underCabinetLedMat.emissive.copy(lampTint);
+        ctx.shell.underCabinetLedMat.emissiveIntensity = hyggeBoost * 0.92;
+        ctx.shell.underCabinetBounceMat.color.copy(lampTint);
+        ctx.shell.underCabinetBounceMat.opacity = bounceOpacity * 0.95;
+
+        ctx.shell.coveLedMat.emissive.copy(lampTint);
+        ctx.shell.coveLedMat.emissiveIntensity = hyggeBoost * 0.88;
+        ctx.shell.coveBounceMat.color.copy(lampTint);
+        ctx.shell.coveBounceMat.opacity = bounceOpacity * 0.88;
+
+        for (const entry of ctx.furnitureMap.values()) {
+          if (entry.floorLampBounceMat) {
+            entry.floorLampBounceMat.color.copy(lampTint);
+            entry.floorLampBounceMat.opacity = bounceOpacity * 0.92;
+          }
+          if (entry.floorLampShadeMat) {
+            entry.floorLampShadeMat.emissive.copy(lampTint);
+            entry.floorLampShadeMat.emissiveIntensity = hyggeBoost;
+          }
         }
       }
-      scene.environmentIntensity =
-        nightFactor > 0.35
-          ? THREE.MathUtils.lerp(0.62, isSw ? 0.34 : 0.24, nightFactor)
-          : Math.max(0.84, atmosphere.envIntensity * 1.05);
 
-      ctx.runtime.renderer.toneMappingExposure = THREE.MathUtils.lerp(s.exposure, 0.9, nightFactor);
-
-      ctx.sunLight.position.set(s.sunPosition.x, s.sunPosition.y, s.sunPosition.z);
-      ctx.sunLight.color.set(nightFactor > 0.5 ? '#556e9c' : s.sunColorHex);
-      ctx.sunLight.intensity = s.sunIntensity * THREE.MathUtils.lerp(1.15, 0.14, nightFactor);
-
-      ctx.hemiLight.color.set(nightFactor > 0.5 ? '#2c3957' : s.hemiSkyHex);
-      ctx.hemiLight.groundColor.set(nightFactor > 0.45 ? '#543219' : s.hemiGroundHex);
-      ctx.hemiLight.intensity = THREE.MathUtils.lerp(s.hemiIntensity * 1.06, 0.42, nightFactor);
-
-      // Calibrated warm candlelight/hearth DirectionalLight key + zero-PointLight bounce rig
-      const lampTint = scratch.colorA.set(kelvinToHex(kelvinRef.current));
-      if (nightFactor > 0.12) {
-        ctx.fillLight.color.copy(lampTint);
-        ctx.fillLight.position.set(1.2, 3.0, 2.4);
-        ctx.fillLight.intensity = THREE.MathUtils.lerp(0.48, 1.68, nightFactor);
-      } else {
-        ctx.fillLight.color.setHex(0xf6ead8);
-        ctx.fillLight.position.set(6.5, 4.8, 5.5);
-        ctx.fillLight.intensity = 0.48;
-      }
-
-      // Update AtmosphericSkyGLSL (#1) & WaterFresnelGLSL (#2)
-      updateSkyUniforms(ctx.shell.skyMat, atmosphere, elapsedSec);
-      updateWaterUniforms(ctx.shell.fjordWaterMat, atmosphere, elapsedSec);
-
-      // Update SectionCutawayGLSL (#3) lighting uniforms
-      (ctx.shell.cutawayWallMat.uniforms.uSunDirection!.value as THREE.Vector3).set(
-        s.sunDirection.x,
-        s.sunDirection.y,
-        s.sunDirection.z
-      );
-      (ctx.shell.cutawayWallMat.uniforms.uSunColor!.value as THREE.Color).set(s.sunColorHex);
-      (ctx.shell.cutawayWallMat.uniforms.uAmbientColor!.value as THREE.Color).set(
-        nightFactor > 0.5 ? '#2d3954' : s.hemiSkyHex
-      );
-
-      // Update VolumetricSunShaftGLSL (#4) streaming through West atelier mullions
-      const shaftAlpha = Math.max(0.03, s.sunbeamOpacity * 1.18) * (1 - nightFactor);
-      ctx.shell.sunbeamGroup.visible = s.hour < 19.1;
+      // Per-frame animated GLSL shader time uniforms (zero string parsing / allocations!)
+      updateSkyUniforms(ctx.shell.skyMat, cachedAtmosphere, elapsedSec);
+      updateWaterUniforms(ctx.shell.fjordWaterMat, cachedAtmosphere, elapsedSec);
       ctx.shell.sunbeamMat.uniforms.uTime!.value = elapsedSec;
-      ctx.shell.sunbeamMat.uniforms.uOpacity!.value = shaftAlpha;
-      (ctx.shell.sunbeamMat.uniforms.uSunColor!.value as THREE.Color).set(s.sunColorHex);
 
-      // Update FireplaceEmberGLSL (#5) animated birch embers & warm hearth glow
       const hearthLevel = 0.68 + Math.max(s.hyggeLampIntensity, nightFactor) * 1.15;
       ctx.shell.fireplaceEmberMat.uniforms.uTime!.value = elapsedSec;
       ctx.shell.fireplaceEmberMat.uniforms.uIntensity!.value = hearthLevel;
-
-      // Circadian Kelvin-tuned emissive luminaires + additive warm bounce glow pools (NUM_POINT_LIGHTS=0!)
-      const hyggeBoost = 0.38 + Math.max(s.hyggeLampIntensity, nightFactor) * 2.95;
-      const bounceOpacity = 0.06 + Math.max(s.hyggeLampIntensity, nightFactor) * 0.38;
-
-      ctx.islandRefs.pendantBulbMat.emissive.copy(lampTint);
-      ctx.islandRefs.pendantBulbMat.emissiveIntensity = hyggeBoost;
-      ctx.islandRefs.pendantBounceMat.color.copy(lampTint);
-      ctx.islandRefs.pendantBounceMat.opacity = bounceOpacity;
-
-      ctx.shell.loungePendantBulbMat.emissive.copy(lampTint);
-      ctx.shell.loungePendantBulbMat.emissiveIntensity = hyggeBoost;
-      ctx.shell.loungeBounceMat.color.copy(lampTint);
-      ctx.shell.loungeBounceMat.opacity = bounceOpacity * 1.08;
-
-      ctx.shell.underCabinetLedMat.emissive.copy(lampTint);
-      ctx.shell.underCabinetLedMat.emissiveIntensity = hyggeBoost * 0.92;
-      ctx.shell.underCabinetBounceMat.color.copy(lampTint);
-      ctx.shell.underCabinetBounceMat.opacity = bounceOpacity * 0.95;
-
-      ctx.shell.coveLedMat.emissive.copy(lampTint);
-      ctx.shell.coveLedMat.emissiveIntensity = hyggeBoost * 0.88;
-      ctx.shell.coveBounceMat.color.copy(lampTint);
-      ctx.shell.coveBounceMat.opacity = bounceOpacity * 0.88;
-
       ctx.shell.fireplaceBounceMat.opacity =
         (0.12 + Math.max(s.hyggeLampIntensity, nightFactor) * 0.42) *
         (0.94 + 0.06 * Math.sin(elapsedSec * 5.2));
-
-      for (const entry of ctx.furnitureMap.values()) {
-        if (entry.floorLampBounceMat) {
-          entry.floorLampBounceMat.color.copy(lampTint);
-          entry.floorLampBounceMat.opacity = bounceOpacity * 0.92;
-        }
-        if (entry.floorLampShadeMat) {
-          entry.floorLampShadeMat.emissive.copy(lampTint);
-          entry.floorLampShadeMat.emissiveIntensity = hyggeBoost;
-        }
-      }
 
       // 3. NKBA Kitchen Work-Triangle 3D Lasers
       ctx.nkbaLasers.group.visible = showNkbaRef.current;
@@ -1299,7 +1405,6 @@ export function Penthouse3DStage({
       // 4. Selected Furniture or Kitchen Island Footprint Halo
       const selId = selectedIdRef.current;
       const selSurf = selectedSurfaceRef.current;
-      const envNow = envelopeRef.current;
 
       if (selId) {
         const selItem = itemsRef.current.find((i) => i.instanceId === selId);
@@ -1336,13 +1441,14 @@ export function Penthouse3DStage({
       // 4B. Wave 18 Living World Activity Director (Architect, Residents, Smart Blinds & Bot)
       const stepRes = stepPenthouseDirector(
         directorRef.current,
-        pausedRef.current ? 0 : Math.min(0.05, dt)
+        clampedDt
       );
       directorRef.current = stepRes.state;
       if (stepRes.phaseChanged && stepRes.newPhaseId) {
         const nextSpec = getPenthousePhase(stepRes.newPhaseId);
         setDirectorPhaseId(stepRes.newPhaseId);
         onChangeSolarHourRef.current(nextSpec.targetSolarHour);
+        foleyRef.current?.playTimberChime('phase');
       }
       const livingPose = evaluateLivingPenthousePose(
         directorRef.current,
@@ -1351,11 +1457,17 @@ export function Penthouse3DStage({
       );
       updateLivingPenthouseActors(ctx.livingActors, livingPose, elapsedSec);
 
-      // 5. Project 3D Measurement Ruler labels cleanly at low frequency
+      // 5. Project 3D Measurement Ruler labels cleanly at low frequency (deduped!)
       hudSyncCounter += 1;
       if (hudSyncCounter % 6 === 0 && ctx.rulerTool.getPins().length > 0) {
         const projected = ctx.rulerTool.projectAll(camera, ctx.viewportW, ctx.viewportH);
-        setProjectedRulers(projected);
+        const digest = projected
+          .map((p) => `${p.id}:${p.visible ? 1 : 0}:${Math.round(p.midpoint2D[0])},${Math.round(p.midpoint2D[1])}`)
+          .join('|');
+        if (digest !== lastRulerDigest) {
+          lastRulerDigest = digest;
+          setProjectedRulers(projected);
+        }
       }
     });
 
@@ -1412,6 +1524,7 @@ export function Penthouse3DStage({
     if (ctx.runtime.renderTier === 'balanced-swiftshader') {
       clampMaterialAnisotropyForSoftware(ctx.materials);
     }
+    foleyRef.current?.playTimberChime('finish');
     ctx.runtime.publishTelemetrySnapshot();
   }, [woodId, fabricId, activePackageId, activePkgTheme]);
 
@@ -1526,6 +1639,12 @@ export function Penthouse3DStage({
       entry.group.rotation.y = (-item.rotation * Math.PI) / 180;
     }
 
+    ctx.pickTargets.length = 0;
+    for (const entry of ctx.furnitureMap.values()) {
+      ctx.pickTargets.push(entry.group);
+    }
+    ctx.pickTargets.push(ctx.islandRefs.group);
+
     ctx.shell.diningStagingGroup.visible = !items.some((it) => it.catalogId === 'solid-oak-dining-table');
     ctx.runtime.invalidateShadows();
     ctx.runtime.publishTelemetrySnapshot();
@@ -1578,13 +1697,58 @@ export function Penthouse3DStage({
   }, [measurements, measurementUnit, envelope]);
 
   const handleSelectCamera = (preset: CameraPresetId) => {
+    if (tourRef.current.active) {
+      tourRef.current = stopGuidedTour(tourRef.current);
+      setTourActive(false);
+    }
     onChangeCameraMode(preset);
     if (preset === 'evening-hygge') {
       onChangeSolarHour(20.5);
+      foleyRef.current?.playTimberChime('lighting');
     } else if (preset === 'window-daylight-pov') {
       onChangeSolarHour(9.0);
+      foleyRef.current?.playTimberChime('lighting');
     } else if (preset === 'living-lounge' && solarHour >= 19.2) {
       onChangeSolarHour(16.5);
+      foleyRef.current?.playTimberChime('lighting');
+    }
+  };
+
+  const handleToggleGuidedTour = () => {
+    const nextTour = toggleGuidedTour(tourRef.current);
+    tourRef.current = nextTour;
+    setTourActive(nextTour.active);
+    setTourStopIndex(nextTour.stopIndex);
+    if (nextTour.active) {
+      if (isCutawayCamera(cameraMode) || isWalkthroughCamera(cameraMode)) {
+        onChangeCameraMode('living-lounge');
+      }
+      const firstStop = getGuidedTourStop(nextTour.stopIndex);
+      onChangeSolarHour(firstStop.targetSolarHour);
+      foleyRef.current?.playTimberChime('tour');
+    }
+  };
+
+  const handleJumpGuidedTourStop = (stopIndex: number) => {
+    const nextTour = jumpToGuidedTourStop(tourRef.current, stopIndex);
+    tourRef.current = nextTour;
+    setTourActive(true);
+    setTourStopIndex(nextTour.stopIndex);
+    if (isCutawayCamera(cameraMode) || isWalkthroughCamera(cameraMode)) {
+      onChangeCameraMode('living-lounge');
+    }
+    const stop = getGuidedTourStop(nextTour.stopIndex);
+    onChangeSolarHour(stop.targetSolarHour);
+    foleyRef.current?.playTimberChime('tour');
+  };
+
+  const handleToggleNordicSound = () => {
+    const controller = foleyRef.current;
+    if (!controller) return;
+    const nextState = controller.toggle();
+    setSoundEnabled(nextState.enabled);
+    if (nextState.enabled) {
+      controller.playTimberChime('finish');
     }
   };
 
@@ -1594,6 +1758,7 @@ export function Penthouse3DStage({
     setDirectorPhaseId(phaseId);
     const spec = getPenthousePhase(phaseId);
     onChangeSolarHour(spec.targetSolarHour);
+    foleyRef.current?.playTimberChime('phase');
     const ctx = sceneCtxRef.current;
     if (ctx) {
       updateLivingPenthouseActors(
@@ -1614,6 +1779,11 @@ export function Penthouse3DStage({
   const activeLivingPhaseSpec = useMemo(
     () => getPenthousePhase(directorPhaseId),
     [directorPhaseId]
+  );
+
+  const activeTourStopSpec = useMemo(
+    () => getGuidedTourStop(tourStopIndex),
+    [tourStopIndex]
   );
 
   const selectedSurfaceMeta = selectedSurface ? getArchitecturalSurface(selectedSurface) : null;
@@ -1678,13 +1848,81 @@ export function Penthouse3DStage({
             )}
           </div>
 
-          {/* Right Precision Tool Toggles (Fixed positions: zero layout shift on cutaway toggle) */}
+          {/* Right Precision Tool Toggles (Fixed positions: zero layout shift, solid crisp pills) */}
           <div className="pointer-events-auto flex flex-col items-end gap-1.5">
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                aria-pressed={tourActive}
+                data-testid="toggle-guided-tour-btn"
+                onClick={handleToggleGuidedTour}
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[9px] font-semibold tracking-[0.09em] uppercase shadow-sm transition-colors cursor-pointer sm:gap-1.5 sm:px-2.5 sm:text-[10px]"
+                style={
+                  tourActive
+                    ? {
+                        backgroundColor: 'rgba(212, 169, 98, 0.96)',
+                        borderColor: '#fff1d4',
+                        color: '#14110d',
+                      }
+                    : {
+                        backgroundColor: 'rgba(16, 14, 12, 0.9)',
+                        borderColor: 'rgba(255,255,255,0.16)',
+                        color: '#f5f0e7',
+                      }
+                }
+              >
+                <CompassRoseIcon className="h-3 w-3" />
+                <span>
+                  {tourActive
+                    ? lang === 'vi'
+                      ? 'Dạo 3D: Bật'
+                      : 'Tour: ON'
+                    : lang === 'vi'
+                      ? 'Dạo 3D'
+                      : 'Tour'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={soundEnabled}
+                data-testid="toggle-nordic-sound-btn"
+                onClick={handleToggleNordicSound}
+                className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[9px] font-semibold tracking-[0.09em] uppercase shadow-sm transition-colors cursor-pointer sm:gap-1.5 sm:px-2.5 sm:text-[10px]"
+                style={
+                  soundEnabled
+                    ? {
+                        backgroundColor: 'rgba(77, 107, 83, 0.95)',
+                        borderColor: '#9ad6ab',
+                        color: '#f4fff7',
+                      }
+                    : {
+                        backgroundColor: 'rgba(16, 14, 12, 0.9)',
+                        borderColor: 'rgba(255,255,255,0.16)',
+                        color: '#f5f0e7',
+                      }
+                }
+              >
+                <SoundWaveIcon className="h-3 w-3" />
+                <span>
+                  {soundEnabled
+                    ? lang === 'vi'
+                      ? 'Âm: BẬT'
+                      : 'Sound: ON'
+                    : lang === 'vi'
+                      ? 'Âm: TẮT'
+                      : 'Sound: OFF'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 data-testid="toggle-3d-ruler-btn"
                 onClick={() => {
+                  if (tourRef.current.active) {
+                    tourRef.current = stopGuidedTour(tourRef.current);
+                    setTourActive(false);
+                  }
                   setPendingRulerStart(null);
                   onToggleRulerMode();
                 }}
@@ -1730,6 +1968,43 @@ export function Penthouse3DStage({
                 <span>NKBA {nkbaAnalysis.nkba.perimeterM.toFixed(1)}m</span>
               </button>
             </div>
+
+            {tourActive && (
+              <div
+                data-testid="guided-tour-stop-pill"
+                className="flex flex-wrap items-center justify-end gap-1 rounded-full border border-[#d4a962]/55 px-2.5 py-1 text-[9px] text-[#f8f0df] shadow-sm sm:text-[10px]"
+                style={{ backgroundColor: 'rgba(16, 14, 12, 0.92)' }}
+              >
+                <span className="font-mono-tech font-semibold uppercase tracking-wider text-[#e4be7a]">
+                  {activeTourStopSpec.index + 1}/{GUIDED_TOUR_STOPS.length}{' '}
+                  {lang === 'vi' ? activeTourStopSpec.labelVi : activeTourStopSpec.labelEn}
+                </span>
+                <span className="hidden opacity-40 md:inline">|</span>
+                <div className="flex items-center gap-1" role="group" aria-label="Guided Tour Stops">
+                  {GUIDED_TOUR_STOPS.map((stop) => {
+                    const isCurrent = stop.index === tourStopIndex;
+                    return (
+                      <button
+                        key={stop.id}
+                        type="button"
+                        data-testid={`tour-stop-${stop.id}`}
+                        aria-label={lang === 'vi' ? stop.labelVi : stop.labelEn}
+                        aria-pressed={isCurrent}
+                        onClick={() => handleJumpGuidedTourStop(stop.index)}
+                        className="font-mono-tech rounded-full px-1.5 py-0.5 text-[9px] font-semibold transition-colors cursor-pointer"
+                        style={
+                          isCurrent
+                            ? { backgroundColor: '#d4a962', color: '#14110c' }
+                            : { backgroundColor: 'rgba(255,255,255,0.08)', color: '#dfd6c8' }
+                        }
+                      >
+                        {stop.index + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {isCutawayCamera(cameraMode) && (
               <div
@@ -1971,7 +2246,10 @@ export function Penthouse3DStage({
                     key={stop.id}
                     type="button"
                     data-testid={`solar-preset-${stop.id}`}
-                    onClick={() => onChangeSolarHour(stop.hour)}
+                    onClick={() => {
+                      onChangeSolarHour(stop.hour);
+                      foleyRef.current?.playTimberChime('lighting');
+                    }}
                     className="font-mono-tech rounded-full border px-2 py-0.5 text-[9px] font-medium transition-colors cursor-pointer sm:text-[10px]"
                     style={
                       isNear
@@ -2008,6 +2286,10 @@ export function Penthouse3DStage({
               <button
                 type="button"
                 onClick={() => {
+                  if (tourRef.current.active) {
+                    tourRef.current = stopGuidedTour(tourRef.current);
+                    setTourActive(false);
+                  }
                   onChangeCameraMode('living-lounge');
                   handleSelectLivingPhase(DEFAULT_PENTHOUSE_PHASE_ID);
                 }}

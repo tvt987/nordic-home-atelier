@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import type { FurnitureId } from '../engines/catalog';
 import type {
   ConfigurationSnapshot,
@@ -19,13 +20,19 @@ import type {
   RoomMetrics,
 } from '../engines/roomPlanner';
 import type { Language, Translations } from '../i18n/translations';
-import { BomCheckoutSection, type ClientProposalInfo } from './BomCheckoutSection';
+import type { ClientProposalInfo } from './BomCheckoutSection';
 import { CollectionSection } from './CollectionSection';
 import { DaylightErgonomicsLab } from './DaylightErgonomicsLab';
 import { DesignComparatorSection } from './DesignComparatorSection';
 import { MaterialTradeoffLab } from './MaterialTradeoffLab';
-import { PrintableProposal } from './PrintableProposal';
 import { RoomPlannerSection, type SavedRoomDesign } from './RoomPlannerSection';
+
+const BomCheckoutSection = lazy(() =>
+  import('./BomCheckoutSection').then((m) => ({ default: m.BomCheckoutSection }))
+);
+const PrintableProposal = lazy(() =>
+  import('./PrintableProposal').then((m) => ({ default: m.PrintableProposal }))
+);
 
 export interface BelowFoldStudiosProps {
   t: Translations;
@@ -166,44 +173,46 @@ export function BelowFoldStudios(props: BelowFoldStudiosProps) {
         />
       </div>
 
-      <div className="studio-cv-auto">
-        <BomCheckoutSection
+      <Suspense fallback={null}>
+        <div className="studio-cv-auto">
+          <BomCheckoutSection
+            t={props.t}
+            lang={props.lang}
+            currency={props.currency}
+            proposalCode={props.proposalCode}
+            projectTitle={props.activeProjectTitle}
+            bomSummary={props.bomSummary}
+            turnkeySummary={props.turnkeySummary}
+            surfaceEval={props.activeSurfaceForBoq}
+            onUpdateQty={props.onUpdateBomQty}
+            onRemoveLine={props.onRemoveBomLine}
+            onSyncFromRoom={props.onSyncRoomToBom}
+            onPrintProposal={props.onPrintProposal}
+            clientInfo={props.clientInfo}
+            onChangeClientInfo={props.onChangeClientInfo}
+            paymentMode={props.paymentMode}
+            onChangePaymentMode={props.onChangePaymentMode}
+          />
+        </div>
+
+        <PrintableProposal
           t={props.t}
           lang={props.lang}
           currency={props.currency}
           proposalCode={props.proposalCode}
           projectTitle={props.activeProjectTitle}
+          room={props.room}
+          items={props.items}
+          metrics={props.metrics}
+          woodId={props.woodId}
+          fabricId={props.fabricId}
           bomSummary={props.bomSummary}
           turnkeySummary={props.turnkeySummary}
           surfaceEval={props.activeSurfaceForBoq}
-          onUpdateQty={props.onUpdateBomQty}
-          onRemoveLine={props.onRemoveBomLine}
-          onSyncFromRoom={props.onSyncRoomToBom}
-          onPrintProposal={props.onPrintProposal}
           clientInfo={props.clientInfo}
-          onChangeClientInfo={props.onChangeClientInfo}
           paymentMode={props.paymentMode}
-          onChangePaymentMode={props.onChangePaymentMode}
         />
-      </div>
-
-      <PrintableProposal
-        t={props.t}
-        lang={props.lang}
-        currency={props.currency}
-        proposalCode={props.proposalCode}
-        projectTitle={props.activeProjectTitle}
-        room={props.room}
-        items={props.items}
-        metrics={props.metrics}
-        woodId={props.woodId}
-        fabricId={props.fabricId}
-        bomSummary={props.bomSummary}
-        turnkeySummary={props.turnkeySummary}
-        surfaceEval={props.activeSurfaceForBoq}
-        clientInfo={props.clientInfo}
-        paymentMode={props.paymentMode}
-      />
+      </Suspense>
     </>
   );
 }
